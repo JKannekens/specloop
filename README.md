@@ -1,5 +1,7 @@
 # specloop
 
+[![CI](https://github.com/JKannekens/specloop/actions/workflows/ci.yml/badge.svg)](https://github.com/JKannekens/specloop/actions/workflows/ci.yml)
+
 A verification and orchestration layer for [GitHub Spec Kit](https://github.com/github/spec-kit).
 Spec Kit gets you from idea to `spec.md`, `plan.md` and `tasks.md`. specloop makes sure the
 code an agent writes actually satisfies that spec, clause by clause.
@@ -65,9 +67,13 @@ fewer tokens.
 
 - `Workspace`: a folder per attempt, with path-escape protection on every read and write.
 - `DockerExecutor`: a fresh container per command with no network, 1 GB memory, 1 CPU, 256
-  processes, a read-only root, all capabilities dropped and a non-root user. Dependencies are
+  processes, a read-only root, all capabilities dropped and your host user ID instead of root. Dependencies are
   preinstalled in the image (`docker/`) because there's no network at run time.
 - `LocalExecutor`: runs on the host with a stripped environment and a timeout. Dev and tests only.
+
+CI runs a separate job that builds the image and runs real-container tests: vitest inside the
+sandbox, no network access, a read-only filesystem and timeout kills. Locally, run them with
+`SPECLOOP_DOCKER=1 pnpm --filter @specloop/sandbox exec vitest run test/docker.test.ts`.
 
 ## packages/core
 

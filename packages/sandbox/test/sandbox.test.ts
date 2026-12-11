@@ -83,6 +83,7 @@ describe("DockerExecutor", () => {
     expect(joined).toContain("--read-only");
     expect(joined).toContain("--cap-drop ALL");
     expect(joined).toContain("-v /tmp/ws:/work:rw");
+    expect(args[args.indexOf("--user") + 1]).toMatch(/^\d+:\d+$/);
     expect(args.slice(-3)).toEqual(["sh", "-c", "ln -sfn /deps/node_modules node_modules && npx vitest run"]);
   });
 

@@ -109,6 +109,8 @@ export interface DockerOptions {
   pidsLimit: number;
   network: "none" | "bridge";
   dockerBin: string;
+  /** uid:gid to run as inside the container. Defaults to the host user. */
+  user: string;
 }
 
 export const DEFAULT_DOCKER: DockerOptions = {
@@ -118,11 +120,23 @@ export const DEFAULT_DOCKER: DockerOptions = {
   pidsLimit: 256,
   network: "none",
   dockerBin: "docker",
+  user: hostUser(),
 };
 
 /**
+ * Run containers as the host user, so files they write in the mounted workspace stay
+ * readable and writable on the host (workspaces are created with mode 0700).
+ */
+export function hostUser(): string {
+  const uid = process.getuid?.();
+  const gid = process.getgid?.();
+  return uid === undefined || gid === undefined ? "1000:1000" : `${uid}:${gid}`;
+}
+
+/**
  * Runs each command in a fresh container: no network, capped memory/CPU/processes,
- * read-only root filesystem, non-root user. Only the workspace is mounted, read-write.
+ * read-only root filesystem, all capabilities dropped, running as the host's (non-root) user.
+ * Only the workspace is mounted, read-write.
  */
 export class DockerExecutor implements Executor {
   readonly kind = "docker";
@@ -146,7 +160,7 @@ export class DockerExecutor implements Executor {
       "--tmpfs", "/tmp:rw,size=256m",
       "--cap-drop", "ALL",
       "--security-opt", "no-new-privileges",
-      "--user", "runner",
+      "--user", o.user,
       "-e", "CI=1",
       "-e", "NO_COLOR=1",
       "-e", "HOME=/tmp",
