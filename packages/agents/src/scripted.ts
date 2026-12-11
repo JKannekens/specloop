@@ -20,6 +20,9 @@ export class ScriptedLLM implements LLM {
   readonly calls: LLMRequest[] = [];
   private readonly queues: { match: RegExp; steps: Step[] }[] = [];
 
+  /** @param delayMs wait this long per call, so demo runs stream like a real model */
+  constructor(private readonly delayMs = 0) {}
+
   on(match: RegExp, ...steps: Step[]): this {
     this.queues.push({ match, steps });
     return this;
@@ -27,6 +30,7 @@ export class ScriptedLLM implements LLM {
 
   async complete(req: LLMRequest): Promise<LLMResponse> {
     this.calls.push(structuredClone(req));
+    if (this.delayMs > 0) await new Promise((r) => setTimeout(r, this.delayMs));
     const q = this.queues.find((q) => q.match.test(req.system) && q.steps.length > 0);
     if (!q) throw new Error(`ScriptedLLM: no step left for system prompt starting "${req.system.slice(0, 40)}"`);
     const step = q.steps.shift()!;

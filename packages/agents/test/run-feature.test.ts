@@ -3,63 +3,14 @@ import { join } from "node:path";
 import { parseSpec, parseTasks } from "@specloop/core";
 import { LocalExecutor } from "@specloop/sandbox";
 import { describe, expect, it } from "vitest";
-import { runFeature, ScriptedLLM, text, toolUse, type RunEvent } from "../src/index.js";
+import { demoFiles, runFeature, ScriptedLLM, slugifyDemo, toolUse, type RunEvent } from "../src/index.js";
 
 const ex = (f: string) => readFileSync(join(__dirname, "../../../examples/002-slugify", f), "utf8");
 // The sandbox package has vitest, typescript and @types/node installed: use it as the deps folder.
 const executor = new LocalExecutor(join(__dirname, "../../sandbox"));
 
-const TEST = (id: string, body: string, imports = 'import { slugify } from "../src/index.js";\n') =>
-  `import { it, expect } from "vitest";\n${imports}it("${id}: behaves as specified", () => {\n${body}\n});\n`;
-
-const BUGGY = `export function slugify(input: string): string {
-  return input.toLowerCase().replace(/ /g, "-");
-}
-`;
-const FIXED = `export function slugify(input: string): string {
-  return input
-    .normalize("NFKD")
-    .replace(/[\\u0300-\\u036f]/g, "")
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "");
-}
-`;
-
-function scripted() {
-  return new ScriptedLLM()
-    .on(
-      /^You are the test author/,
-      [
-        text("Writing one test file per clause."),
-        toolUse("write_file", { path: "tests/US1-AS1.test.ts", content: TEST("US1-AS1", 'expect(slugify("Hello World")).toBe("hello-world");') }),
-        toolUse("write_file", { path: "tests/US1-AS2.test.ts", content: TEST("US1-AS2", 'expect(slugify("a  --  b!")).toBe("a-b");') }),
-        // Deliberately vacuous: never touches slugify, so the red check must flag it.
-        toolUse("write_file", { path: "tests/US1-AS3.test.ts", content: TEST("US1-AS3", 'expect("").toBe("");', "") }),
-        // Scope check: the test agent may not write source code.
-        toolUse("write_file", { path: "src/index.ts", content: "cheat" }),
-      ],
-      [toolUse("finish", { summary: "Tests written for US1-AS1..3." })],
-    )
-    .on(
-      /^You are the builder/,
-      // Iteration 1: try to peek at hidden tests (denied), write a naive version, typecheck, finish.
-      [toolUse("read_file", { path: "tests/US1-AS1.test.ts" }), toolUse("write_file", { path: "src/index.ts", content: BUGGY })],
-      [toolUse("run_check", { check: "typecheck" })],
-      (req) => {
-        const last = JSON.stringify(req.messages.at(-1));
-        if (!last.includes("typecheck: PASSED")) throw new Error(`typecheck did not pass: ${last}`);
-        return [toolUse("finish", { summary: "Naive implementation." })];
-      },
-      // Iteration 2: receives feedback, fixes the root cause.
-      (req) => {
-        const prompt = String(req.messages[0]!.content);
-        if (!prompt.includes("US1-AS2") || prompt.includes("### US1-AS1")) throw new Error(`unexpected feedback: ${prompt}`);
-        return [toolUse("write_file", { path: "src/index.ts", content: FIXED })];
-      },
-      [toolUse("finish", { summary: "Collapse runs of separators and trim dashes." })],
-    );
-}
+const { test: TEST, fixed: FIXED } = demoFiles;
+const scripted = () => slugifyDemo();
 
 describe("runFeature", () => {
   it("writes hidden tests, builds, gets feedback and converges", async () => {

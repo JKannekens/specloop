@@ -11,7 +11,8 @@ code an agent writes actually satisfies that spec, clause by clause.
 - [x] **Step 1: spec parser** (`packages/core`)
 - [x] **Step 2: test agent + builder agent in a sandbox** (`packages/agents`, `packages/sandbox`)
 - [x] **Step 3 (core): verifier that maps test results to clauses** (`packages/core/src/results.ts`)
-- [ ] Step 4: dashboard with run replay
+- [x] **Step 4a: dashboard API** with live SSE streaming, run history, replay and a no-cost demo mode (`apps/server`, [docs](apps/server/README.md))
+- [ ] Step 4b: dashboard UI (`apps/web`)
 - [ ] Step 5: eval set and published pass rates
 
 ## How a run works
@@ -101,7 +102,7 @@ ignoring whitespace. Tests linked to changed clauses are stale.
 
 ```bash
 pnpm install
-pnpm test          # 41 tests across core, sandbox and agents
+pnpm test          # 53 tests across core, sandbox, agents and server
 pnpm typecheck
 pnpm --filter @specloop/core parse test/fixtures/url-shortener
 ```
