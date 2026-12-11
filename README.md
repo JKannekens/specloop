@@ -1,0 +1,118 @@
+# specloop
+
+A verification and orchestration layer for [GitHub Spec Kit](https://github.com/github/spec-kit).
+Spec Kit gets you from idea to `spec.md`, `plan.md` and `tasks.md`. specloop makes sure the
+code an agent writes actually satisfies that spec, clause by clause.
+
+## Status
+
+- [x] **Step 1: spec parser** (`packages/core`)
+- [x] **Step 2: test agent + builder agent in a sandbox** (`packages/agents`, `packages/sandbox`)
+- [x] **Step 3 (core): verifier that maps test results to clauses** (`packages/core/src/results.ts`)
+- [ ] Step 4: dashboard with run replay
+- [ ] Step 5: eval set and published pass rates
+
+## How a run works
+
+```
+spec.md ──▶ validate ──▶ test agent ──▶ red check ──▶ builder ──▶ verify ──▶ passed
+               │          (tests/)        │            (src/)       │
+            blocked                  broken tests                 failed clauses
+                                     → test agent                 → feedback → builder
+```
+
+1. **Validate.** Open `[NEEDS CLARIFICATION]` markers, duplicate IDs or untestable stories block the run.
+2. **Test agent** (Claude Opus) writes one file per acceptance clause, `tests/US1-AS2.test.ts`,
+   from the spec and the plan's public interface only.
+3. **Red check.** The tests run with no source code. Every test should fail because the code is
+   missing. A test that passes anyway is flagged as **vacuous**. A file that fails for another
+   reason (syntax error, bad import) goes **back to the test agent**, not the builder.
+4. **Builder** (Claude Opus) writes `src/`. It can typecheck and run its own tests through a
+   fixed set of named checks, never arbitrary shell.
+5. **Verify.** Source and hidden tests are copied into a fresh sandbox, vitest runs with the JSON
+   reporter, and results map back to clause IDs.
+6. **Feedback.** Failing clauses go back to the builder as the clause text plus the assertion
+   message. Never the test source.
+7. Repeat until every clause passes, or the iteration or token budget runs out.
+
+**Isolation is enforced, not requested.** The two agents work in separate folders, and their
+file tools are scoped (`tests/` vs `src/`). Path traversal, absolute paths, `node_modules` and
+symlinks are all rejected. The end-to-end test checks that the builder's prompts never contain
+test source.
+
+## packages/agents
+
+- `ClaudeLLM`: Claude Opus 5.5 (`claude-opus-5-5`) through the Anthropic SDK, with adaptive
+  thinking, configurable effort, streaming and prompt caching on the system prompt.
+- `runAgent`: the tool-use loop, with a token budget shared across all agents in a run.
+- `runFeature`: the orchestrator above. It emits typed events (`agent-start`, `tool`, `verify`,
+  `vacuous-tests`, …) that the dashboard will use for live progress and replay.
+- `ScriptedLLM`: a fake model that replays scripted turns, so the whole loop is tested with real
+  vitest runs and no API key.
+
+Run it on a real feature with Opus:
+
+```bash
+pnpm --filter @specloop/sandbox image          # build the runner image once
+export ANTHROPIC_API_KEY=...
+pnpm --filter @specloop/agents example ../../examples/002-slugify --keep
+```
+
+Add `--local` to skip Docker (not isolated, for development only) and `--effort=medium` to spend
+fewer tokens.
+
+## packages/sandbox
+
+- `Workspace`: a folder per attempt, with path-escape protection on every read and write.
+- `DockerExecutor`: a fresh container per command with no network, 1 GB memory, 1 CPU, 256
+  processes, a read-only root, all capabilities dropped and a non-root user. Dependencies are
+  preinstalled in the image (`docker/`) because there's no network at run time.
+- `LocalExecutor`: runs on the host with a stripped environment and a timeout. Dev and tests only.
+
+## packages/core
+
+Turns Spec Kit files into structured, verifiable clauses, with no LLM involved.
+
+| Clause            | ID          | From                                          |
+| ----------------- | ----------- | --------------------------------------------- |
+| Acceptance        | `US1-AS2`   | Given/When/Then lines under each user story   |
+| Requirement       | `FR-003`    | `- **FR-003**: System MUST …`                 |
+| Success criterion | `SC-001`    | `- **SC-001**: …`                             |
+| Edge case         | `EC-1`      | Bullets under *Edge Cases*                    |
+
+Each clause has a content hash (for drift detection), a source line (for traceability) and
+any `[NEEDS CLARIFICATION: …]` questions. Tasks from `tasks.md` are parsed with their `[P]`
+and `[USn]` flags, file paths and `(depends on …)` links, then linked to their story's
+acceptance clauses.
+
+`validate()` decides whether a spec is ready for agents. Errors block a run:
+open clarifications, duplicate IDs, stories with no acceptance scenarios, and tasks pointing
+at unknown stories or tasks. Warnings flag leftover template placeholders and scenarios
+that aren't in Given/When/Then form.
+
+`diffSpecs()` compares two versions of a spec and reports added, removed and changed clauses,
+ignoring whitespace. Tests linked to changed clauses are stale.
+
+```bash
+pnpm install
+pnpm test          # 41 tests across core, sandbox and agents
+pnpm typecheck
+pnpm --filter @specloop/core parse test/fixtures/url-shortener
+```
+
+```
+URL Shortener
+  2 stories, 11 clauses, 7 tasks
+  US1 [P1] Shorten a URL  (3 acceptance)
+  US2 [P2] Track clicks  (1 acceptance)
+  ✗ FR-003 needs clarification: expiry period not specified - never, 30 days, configurable?
+
+Blocked: 1 error(s).
+```
+
+Add `--json` for machine-readable output. The CLI exits with 1 when a spec is blocked, so it
+can gate CI.
+
+The test fixtures include Spec Kit's own `spec-template.md` and `tasks-template.md`
+(MIT, © GitHub). When Spec Kit changes its templates, update those files and the tests will
+show what broke.

@@ -1,0 +1,155 @@
+import type { Clause, ClauseResult, ParsedSpec, Task } from "@specloop/core";
+import type { Sandbox } from "@specloop/sandbox";
+import { renderClause, renderSpec, renderTasks } from "./context.js";
+import type { LLM } from "./llm.js";
+import { runAgent, type AgentEvents, type AgentResult, type Budget } from "./loop.js";
+import { checkTool, fileTools, finishTool } from "./tools.js";
+
+export const TEST_AGENT_SYSTEM = `You are the test author on a spec-driven team.
+You write executable acceptance tests from a specification, BEFORE any implementation exists.
+You will never see the implementation, and the builder will never see your tests.
+
+Rules:
+- Write one file per clause: tests/<CLAUSE-ID>.test.ts, for example tests/US1-AS2.test.ts.
+- Every test name must start with its clause ID: it("US1-AS2: redirects with 301", ...).
+- Use vitest (import { describe, it, expect } from "vitest").
+- Import the code under test only through the public interface defined in the plan. Do not invent other modules.
+- Test observable behaviour from the Given/When/Then, not implementation details.
+- Each test must fail against an empty implementation. No tests that pass trivially.
+- Cover the clause precisely: not weaker, not stricter than written.
+- When every clause has a test file, call finish.`;
+
+export const BUILDER_SYSTEM = `You are the builder on a spec-driven team.
+You implement a feature so that it satisfies every clause of its specification.
+Hidden acceptance tests, written independently from the spec, will verify your work. You cannot see them.
+
+Rules:
+- Write source code in src/ only, following the plan's public interface exactly (names, paths, signatures).
+- Use TypeScript with ES modules. Relative imports use the .js extension.
+- Use run_check to typecheck and to run any tests you write yourself in src/ (files ending in .test.ts).
+- Make sure every clause ID in the spec is handled. Re-read the Given/When/Then wording carefully.
+- When you receive failure feedback, fix the root cause; don't special-case the failing input.
+- When the code is complete and typechecks, call finish.`;
+
+export interface FeatureContext {
+  spec: ParsedSpec;
+  plan: string;
+  tasks: Task[];
+  targets: Clause[];
+}
+
+export async function runTestAgent(args: {
+  llm: LLM;
+  budget: Budget;
+  sandbox: Sandbox;
+  ctx: FeatureContext;
+  /** Errors from a previous attempt's test files that the agent must fix. */
+  repair?: string;
+  events?: AgentEvents;
+}): Promise<AgentResult & { missing: string[] }> {
+  const { ctx, sandbox } = args;
+  const prompt = args.repair
+    ? [
+        "Some of your test files are broken: they fail to load before any implementation is involved.",
+        "Fix them. Keep each file's clause ID and intent.",
+        "",
+        args.repair,
+        "",
+        "Implementation plan (public interface):",
+        ctx.plan,
+      ].join("\n")
+    : [
+    "Write acceptance tests for these clauses:",
+    ...ctx.targets.map((c) => `- ${renderClause(c)}`),
+    "",
+    "Full specification for context:",
+    renderSpec(ctx.spec),
+    "",
+    "Implementation plan (defines the public interface you must import):",
+    ctx.plan,
+  ].join("\n");
+
+  const result = await runAgent({
+    llm: args.llm,
+    budget: args.budget,
+    system: TEST_AGENT_SYSTEM,
+    prompt,
+    tools: [
+      ...fileTools(sandbox.workspace, { read: ["tests/"], write: ["tests/"] }),
+      finishTool("Call when every clause has a test file."),
+    ],
+    ...(args.events ? { events: args.events } : {}),
+  });
+
+  const missing: string[] = [];
+  for (const c of ctx.targets) {
+    const file = `tests/${c.id}.test.ts`;
+    const ok = (await sandbox.workspace.exists(file)) && (await sandbox.workspace.read(file)).includes(c.id);
+    if (!ok) missing.push(c.id);
+  }
+  return { ...result, missing };
+}
+
+export function feedbackFor(failed: ClauseResult[], clauses: Clause[]): string {
+  const byId = new Map(clauses.map((c) => [c.id, c]));
+  return failed
+    .map((r) => {
+      const c = byId.get(r.id);
+      const head = c ? renderClause(c) : r.id;
+      const why = r.status === "untested" ? "No test ran for this clause." : r.failures.slice(0, 3).join("\n---\n");
+      return `### ${head}\nStatus: ${r.status}\n${why}`;
+    })
+    .join("\n\n");
+}
+
+export async function runBuilder(args: {
+  llm: LLM;
+  budget: Budget;
+  sandbox: Sandbox;
+  ctx: FeatureContext;
+  iteration: number;
+  feedback?: string;
+  events?: AgentEvents;
+}): Promise<AgentResult> {
+  const { ctx, sandbox } = args;
+  const prompt =
+    args.iteration === 1 || !args.feedback
+      ? [
+          "Implement this feature.",
+          "",
+          renderSpec(ctx.spec),
+          "",
+          "## Plan",
+          ctx.plan,
+          ...(ctx.tasks.length ? ["", "## Tasks", renderTasks(ctx.tasks)] : []),
+        ].join("\n")
+      : [
+          `Attempt ${args.iteration}. The hidden acceptance tests failed for these clauses:`,
+          "",
+          args.feedback,
+          "",
+          "Your previous code is still in src/. Fix it so these clauses pass without breaking the others.",
+          "",
+          "Specification for reference:",
+          renderSpec(ctx.spec),
+          "",
+          "## Plan",
+          ctx.plan,
+        ].join("\n");
+
+  return runAgent({
+    llm: args.llm,
+    budget: args.budget,
+    system: BUILDER_SYSTEM,
+    prompt,
+    tools: [
+      ...fileTools(sandbox.workspace, { read: ["src/"], write: ["src/"] }),
+      checkTool(sandbox, {
+        typecheck: "npx tsc --noEmit -p .",
+        own_tests: "npx vitest run src --reporter=dot --passWithNoTests",
+      }),
+      finishTool("Call when the implementation is complete and typechecks."),
+    ],
+    ...(args.events ? { events: args.events } : {}),
+  });
+}

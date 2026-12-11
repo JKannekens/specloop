@@ -1,0 +1,126 @@
+import type { Block, LLM, ToolUse } from "./llm.js";
+
+export interface Tool {
+  name: string;
+  description: string;
+  input_schema: Record<string, unknown>;
+  run(input: Record<string, unknown>): Promise<string>;
+  /** Calling this tool ends the agent's turn successfully. */
+  finishes?: boolean;
+}
+
+export class ToolError extends Error {}
+
+/** Token budget shared by every agent in one run. */
+export class Budget {
+  input = 0;
+  output = 0;
+  constructor(readonly maxTokens: number) {}
+  add(u: { input_tokens: number; output_tokens: number }) {
+    this.input += u.input_tokens;
+    this.output += u.output_tokens;
+  }
+  get used() {
+    return this.input + this.output;
+  }
+  get exceeded() {
+    return this.used >= this.maxTokens;
+  }
+}
+
+export type AgentStop = "finished" | "end_turn" | "max_turns" | "budget" | "refusal" | "max_tokens";
+
+export interface AgentResult {
+  stop: AgentStop;
+  turns: number;
+  summary: string;
+  toolCalls: { name: string; ok: boolean }[];
+}
+
+export interface AgentEvents {
+  onTool?(name: string, input: Record<string, unknown>, ok: boolean): void;
+  onText?(text: string): void;
+}
+
+/**
+ * The standard tool-use loop: call the model, run every tool it asks for, send results back,
+ * repeat until it calls a finishing tool, stops on its own, or runs out of turns or budget.
+ */
+export async function runAgent(args: {
+  llm: LLM;
+  system: string;
+  prompt: string;
+  tools: Tool[];
+  budget: Budget;
+  maxTurns?: number;
+  events?: AgentEvents;
+}): Promise<AgentResult> {
+  const { llm, system, tools, budget, events } = args;
+  const maxTurns = args.maxTurns ?? 40;
+  const byName = new Map(tools.map((t) => [t.name, t]));
+  const messages: { role: "user" | "assistant"; content: string | Block[] }[] = [
+    { role: "user", content: args.prompt },
+  ];
+  const toolCalls: AgentResult["toolCalls"] = [];
+  let summary = "";
+
+  for (let turn = 1; turn <= maxTurns; turn++) {
+    if (budget.exceeded) return { stop: "budget", turns: turn - 1, summary, toolCalls };
+
+    const res = await llm.complete({
+      system,
+      messages,
+      tools: tools.map(({ name, description, input_schema }) => ({ name, description, input_schema })),
+    });
+    budget.add(res.usage);
+    messages.push({ role: "assistant", content: res.content });
+
+    for (const b of res.content) {
+      if (b.type === "text" && typeof b.text === "string" && b.text.trim()) {
+        summary = b.text.trim();
+        events?.onText?.(summary);
+      }
+    }
+
+    if (res.stop_reason === "refusal") return { stop: "refusal", turns: turn, summary, toolCalls };
+
+    const uses = res.content.filter((b): b is ToolUse => b.type === "tool_use");
+    if (uses.length === 0) {
+      if (res.stop_reason === "max_tokens") {
+        messages.push({ role: "user", content: "Your reply was cut off. Continue, using smaller steps." });
+        continue;
+      }
+      return { stop: "end_turn", turns: turn, summary, toolCalls };
+    }
+
+    const results: Block[] = [];
+    let finished = false;
+    for (const use of uses) {
+      const tool = byName.get(use.name);
+      const input = (use.input ?? {}) as Record<string, unknown>;
+      let content: string;
+      let isError = false;
+      if (!tool) {
+        content = `Unknown tool: ${use.name}`;
+        isError = true;
+      } else {
+        try {
+          content = await tool.run(input);
+          if (tool.finishes) {
+            finished = true;
+            if (typeof input.summary === "string") summary = input.summary;
+          }
+        } catch (e) {
+          content = e instanceof Error ? e.message : String(e);
+          isError = true;
+        }
+      }
+      toolCalls.push({ name: use.name, ok: !isError });
+      events?.onTool?.(use.name, input, !isError);
+      results.push({ type: "tool_result", tool_use_id: use.id, content, ...(isError ? { is_error: true } : {}) });
+    }
+    messages.push({ role: "user", content: results });
+    if (finished) return { stop: "finished", turns: turn, summary, toolCalls };
+  }
+  return { stop: "max_turns", turns: maxTurns, summary, toolCalls };
+}
