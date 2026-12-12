@@ -18,7 +18,7 @@ describe("runAgent", () => {
     const r = await runAgent({ llm, system: "x", prompt: "go", tools: [echo, finish], budget: new Budget(1e6) });
     expect(r).toMatchObject({ stop: "finished", turns: 2, summary: "all good" });
     expect(r.toolCalls).toEqual([{ name: "echo", ok: true }, { name: "echo", ok: false }, { name: "finish", ok: true }]);
-    const results = llm.calls[1]!.messages.at(-1)!.content as { content: string; is_error?: boolean }[];
+    const results = llm.calls[1]!.messages.at(-1)!.content as unknown as { content: string; is_error?: boolean }[];
     expect(results[0]!.content).toBe('echo {"a":1}');
     expect(results[1]).toMatchObject({ content: "boom", is_error: true });
   });
@@ -60,7 +60,7 @@ describe("runAgent", () => {
     expect(ran).toEqual([{ a: 1 }]);
     expect(r).toMatchObject({ stop: "finished", turns: 2 });
     expect(r.toolCalls).toEqual([{ name: "echo", ok: true }, { name: "echo", ok: false }, { name: "finish", ok: true }]);
-    const results = calls[1]!.messages.at(-1)!.content as { tool_use_id: string; content: string; is_error?: boolean }[];
+    const results = calls[1]!.messages.at(-1)!.content as unknown as { tool_use_id: string; content: string; is_error?: boolean }[];
     expect(results[0]).toMatchObject({ tool_use_id: complete.id, content: "ok" });
     expect(results[1]).toMatchObject({ tool_use_id: truncated.id, is_error: true });
     expect(results[1]!.content).toMatch(/output limit/);

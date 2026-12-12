@@ -7,7 +7,7 @@
   "bin": { "specloop-parse": "dist/cli.js" },
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "typecheck": "tsc -p tsconfig.check.json",
     "test": "vitest run",
     "parse": "tsx src/cli.ts"
   },
