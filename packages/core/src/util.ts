@@ -13,8 +13,19 @@ export function text(node: RootContent | Root): string {
   return normalize(toString(node));
 }
 
+// A quoted example on one line: "…", “…” or '…' after a space or bracket (so apostrophes don't count).
+const QUOTED = /("[^"\n]*"|“[^”\n]*”|(?<=^|[\s(])'[^'\n]*')/;
+
+/**
+ * Collapse runs of whitespace to one space, except inside quoted examples.
+ * In a spec, `"a  --  b!"` is test data: its spaces are part of what's being specified.
+ */
 export function normalize(s: string): string {
-  return s.replace(/\s+/g, " ").trim();
+  return s
+    .split(QUOTED)
+    .map((part, i) => (i % 2 === 1 ? part : part.replace(/\s+/g, " ")))
+    .join("")
+    .trim();
 }
 
 /** Stable short hash of clause text, insensitive to whitespace changes. */

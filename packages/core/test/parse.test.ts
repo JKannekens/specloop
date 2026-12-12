@@ -135,6 +135,19 @@ describe("diffSpecs (drift detection)", () => {
   });
 });
 
+describe("quoted examples", () => {
+  it("keeps whitespace inside quotes exactly as written", () => {
+    const spec = parseSpec(readFileSync(join(__dirname, "../../../examples/002-slugify/spec.md"), "utf8"));
+    const as2 = spec.clauses.find((c) => c.id === "US1-AS2")!;
+    expect(as2.gwt!.given).toBe('text with repeated spaces or symbols such as "a  --  b!"');
+  });
+
+  it("still collapses whitespace outside quotes, including line breaks", () => {
+    const spec = parseSpec('## Requirements\n\n- **FR-001**: Keep   "x  y"\n  as  \u201cp  q\u201d and the user\'s  \'m  n\'');
+    expect(spec.clauses[0]!.text).toBe('Keep "x  y" as \u201cp  q\u201d and the user\'s \'m  n\'');
+  });
+});
+
 describe("line helpers", () => {
   it("parseGwt handles missing commas", () => {
     expect(parseGwt("Given a user When they log in Then they see the dashboard")).toEqual({
