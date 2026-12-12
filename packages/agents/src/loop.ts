@@ -93,6 +93,12 @@ export async function runAgent(args: {
       return { stop: "end_turn", turns: turn, summary, toolCalls };
     }
 
+    // At max_tokens, the block being written when the limit hit is the last one. If that is a
+    // tool call, its input is incomplete (the SDK parses partial JSON without complaint), so
+    // running it could write half a file. Report it back instead; earlier calls are complete.
+    const last = res.content.at(-1);
+    const cutOff = res.stop_reason === "max_tokens" && last?.type === "tool_use" ? last : undefined;
+
     const results: Block[] = [];
     let finished = false;
     for (const use of uses) {
@@ -100,7 +106,12 @@ export async function runAgent(args: {
       const input = (use.input ?? {}) as Record<string, unknown>;
       let content: string;
       let isError = false;
-      if (!tool) {
+      if (use === cutOff) {
+        content =
+          "Your reply hit the output limit while writing this call, so it was not run. " +
+          "Send it again with a shorter input, for example by splitting a large file into smaller ones.";
+        isError = true;
+      } else if (!tool) {
         content = `Unknown tool: ${use.name}`;
         isError = true;
       } else {
