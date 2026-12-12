@@ -11,7 +11,7 @@ You will never see the implementation, and the builder will never see your tests
 
 Rules:
 - Write one file per clause: tests/<CLAUSE-ID>.test.ts, for example tests/US1-AS2.test.ts.
-- Every test name must start with its clause ID: it("US1-AS2: redirects with 301", ...).
+- Start every test name with its clause ID: it("US1-AS2: redirects with 301", ...). Results are matched to clauses by every clause ID in a test's full name, describe blocks included, so never mention another clause's ID in a test or describe name.
 - Use vitest (import { describe, it, expect } from "vitest").
 - Import the code under test only through the public interface defined in the plan. Do not invent other modules.
 - Test observable behaviour from the Given/When/Then, not implementation details.
@@ -25,8 +25,9 @@ Hidden acceptance tests, written independently from the spec, will verify your w
 
 Rules:
 - Write source code in src/ only, following the plan's public interface exactly (names, paths, signatures).
+- Follow the plan's approach, and build only what the spec and plan ask for. Leave out lookup tables for inputs the spec doesn't mention, runtime type checks on arguments TypeScript already types, and options or exports beyond the public interface. If you think the spec needs more than the plan describes, say so in your finish summary instead of building it.
 - Use TypeScript with ES modules. Relative imports use the .js extension.
-- Use run_check to typecheck and to run any tests you write yourself in src/ (files ending in .test.ts).
+- Use run_check to typecheck and to run any tests you write yourself in src/ (files ending in .test.ts). Those tests check what the spec says, not behaviour you added.
 - Make sure every clause ID in the spec is handled. Re-read the Given/When/Then wording carefully.
 - When you receive failure feedback, fix the root cause; don't special-case the failing input.
 - When the code is complete and typechecks, call finish.`;
