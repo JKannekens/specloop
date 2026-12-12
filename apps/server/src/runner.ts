@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { ClaudeLLM, runFeature, slugifyDemo, type LLM, type RunEvent } from "@specloop/agents";
+import { ClaudeLLM, claudeCredentialSource, NO_CREDENTIALS_MESSAGE, runFeature, slugifyDemo, type LLM, type RunEvent } from "@specloop/agents";
 import { DockerExecutor, LocalExecutor, type Executor } from "@specloop/sandbox";
 import type { Feature, FeatureRepo } from "./features.js";
 import type { RunMeta, RunMode, RunStore } from "./store.js";
@@ -41,8 +41,8 @@ export class RunManager {
     if (mode === "demo" && featureId !== DEMO_FEATURE && !this.config.makeLLM) {
       throw new RunRequestError(`Demo mode replays a scripted run of ${DEMO_FEATURE} only`);
     }
-    if (mode === "claude" && !process.env.ANTHROPIC_API_KEY && !this.config.makeLLM) {
-      throw new RunRequestError("Claude mode needs ANTHROPIC_API_KEY set on the server");
+    if (mode === "claude" && !this.config.makeLLM && !(await claudeCredentialSource())) {
+      throw new RunRequestError(`Claude mode: ${NO_CREDENTIALS_MESSAGE}`);
     }
     const llm = this.llmFor(mode, feature);
     const meta = await this.store.create({

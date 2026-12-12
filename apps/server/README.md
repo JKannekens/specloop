@@ -17,7 +17,8 @@ The run covers everything a dashboard needs to show: tool calls the sandbox deni
 test, a failed first build, feedback, and a passing second build. A demo run takes about
 20 seconds (`SPECLOOP_DEMO_DELAY_MS` sets the pause per model call, default 800).
 
-`mode: "claude"` uses Claude Opus and needs `ANTHROPIC_API_KEY` set on the server.
+`mode: "claude"` uses Claude Opus. The server uses the same credentials as the `ant` CLI: sign in once with
+`ant auth login`, or set `ANTHROPIC_API_KEY` (which takes precedence).
 
 ## Endpoints
 
@@ -79,7 +80,8 @@ TypeScript types: `RunEvent` from `@specloop/agents`, `RunMeta` and `StoredEvent
 | `SPECLOOP_SANDBOX`        | `docker`                 | `local` to skip Docker for Claude runs   |
 | `SPECLOOP_MAX_ITERATIONS` | `4`                      |                                          |
 | `SPECLOOP_MAX_TOKENS`     | `3000000`                | Token budget per run                     |
-| `ANTHROPIC_API_KEY`       |                          | Needed for `mode: "claude"`              |
+| `ANTHROPIC_API_KEY`       |                          | Optional: overrides the `ant auth login` profile |
+| `ANTHROPIC_PROFILE`       | CLI's active profile     | Which `ant` profile to use               |
 
 Runs are saved as `meta.json` and an append-only `events.jsonl` per run. A run that was in
 progress when the server stopped is marked `interrupted` on the next start.

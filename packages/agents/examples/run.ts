@@ -1,7 +1,8 @@
 /**
  * Run the full loop on a Spec Kit feature folder with Claude Opus.
  *
- *   ANTHROPIC_API_KEY=... pnpm --filter @specloop/agents example ../../examples/002-slugify
+ *   ant auth login        # once (or set ANTHROPIC_API_KEY)
+ *   pnpm --filter @specloop/agents example ../../examples/002-slugify
  *
  * Flags:
  *   --local         run commands on the host instead of Docker (NOT isolated, dev only)
@@ -13,7 +14,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseSpec, parseTasks } from "@specloop/core";
 import { DockerExecutor, LocalExecutor } from "@specloop/sandbox";
-import { ClaudeLLM, runFeature, type ClaudeOptions, type RunEvent } from "../src/index.js";
+import { ClaudeLLM, claudeCredentialSource, NO_CREDENTIALS_MESSAGE, runFeature, type ClaudeOptions, type RunEvent } from "../src/index.js";
 
 const args = process.argv.slice(2);
 const flag = (name: string) => args.find((a) => a.startsWith(`--${name}`));
@@ -22,8 +23,9 @@ if (!dir) {
   console.error("Usage: example <feature-dir> [--local] [--keep] [--iterations=N] [--effort=high]");
   process.exit(2);
 }
-if (!process.env.ANTHROPIC_API_KEY) {
-  console.error("Set ANTHROPIC_API_KEY first.");
+const credentials = await claudeCredentialSource();
+if (!credentials) {
+  console.error(NO_CREDENTIALS_MESSAGE);
   process.exit(2);
 }
 
@@ -43,7 +45,7 @@ const secs = () => `${((Date.now() - t0) / 1000).toFixed(1)}s`.padStart(7);
 const log = (e: RunEvent) => {
   switch (e.type) {
     case "run-start":
-      return console.log(`${secs()}  ▶ ${spec.title}: ${e.targets.length} clauses, ${e.model}, ${e.sandbox} sandbox`);
+      return console.log(`${secs()}  ▶ ${spec.title}: ${e.targets.length} clauses, ${e.model} (${credentials}), ${e.sandbox} sandbox`);
     case "blocked":
       return e.issues.forEach((i) => console.log(`${secs()}  ✗ ${i.message}`));
     case "agent-start":

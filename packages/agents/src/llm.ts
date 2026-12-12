@@ -1,4 +1,5 @@
 import Anthropic from "@anthropic-ai/sdk";
+import { loadConfigWithSource } from "@anthropic-ai/sdk/core/credentials";
 
 export type Block = { type: string; [key: string]: unknown };
 export type ToolUse = { type: "tool_use"; id: string; name: string; input: unknown };
@@ -25,8 +26,31 @@ export interface ClaudeOptions {
   model: string;
   maxTokens: number;
   effort: "low" | "medium" | "high" | "xhigh" | "max";
+  /** Only to override. By default the SDK finds credentials itself (see claudeCredentialSource). */
   apiKey?: string;
+  /** An `ant` CLI profile name. Default: ANTHROPIC_PROFILE, then the CLI's active profile. */
+  profile?: string;
 }
+
+export type CredentialSource = "api-key" | "auth-token" | "ant-profile";
+
+/**
+ * Which credential the Anthropic SDK will use, in its own order of precedence:
+ * ANTHROPIC_API_KEY, then ANTHROPIC_AUTH_TOKEN, then the profile saved by `ant auth login`.
+ * Returns null when there is none, so callers can fail early with a clear message.
+ */
+export async function claudeCredentialSource(profile?: string): Promise<CredentialSource | null> {
+  if (process.env.ANTHROPIC_API_KEY) return "api-key";
+  if (process.env.ANTHROPIC_AUTH_TOKEN) return "auth-token";
+  try {
+    return (await loadConfigWithSource(profile)) ? "ant-profile" : null;
+  } catch {
+    return null;
+  }
+}
+
+export const NO_CREDENTIALS_MESSAGE =
+  "No Claude credentials found. Run `ant auth login`, or set ANTHROPIC_API_KEY.";
 
 export const CLAUDE_DEFAULTS: ClaudeOptions = {
   model: "claude-opus-5-5",
@@ -43,7 +67,13 @@ export class ClaudeLLM implements LLM {
   constructor(opts: Partial<ClaudeOptions> = {}) {
     this.opts = { ...CLAUDE_DEFAULTS, ...opts };
     this.model = this.opts.model;
-    this.client = new Anthropic({ apiKey: this.opts.apiKey ?? process.env.ANTHROPIC_API_KEY, maxRetries: 4 });
+    // Pass nothing by default: the SDK then tries ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN and
+    // finally the `ant auth login` profile, refreshing that login's token as needed.
+    this.client = new Anthropic({
+      maxRetries: 4,
+      ...(this.opts.apiKey ? { apiKey: this.opts.apiKey } : {}),
+      ...(this.opts.profile ? { profile: this.opts.profile } : {}),
+    });
   }
 
   async complete(req: LLMRequest): Promise<LLMResponse> {

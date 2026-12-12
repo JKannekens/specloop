@@ -57,7 +57,7 @@ Run it on a real feature with Opus:
 
 ```bash
 pnpm --filter @specloop/sandbox image          # build the runner image once
-export ANTHROPIC_API_KEY=...
+ant auth login                                 # once; or export ANTHROPIC_API_KEY=...
 pnpm --filter @specloop/agents example ../../examples/002-slugify --keep
 ```
 
@@ -102,7 +102,7 @@ ignoring whitespace. Tests linked to changed clauses are stale.
 
 ```bash
 pnpm install
-pnpm test          # 53 tests across core, sandbox, agents and server
+pnpm test          # 60 tests across core, sandbox, agents and server
 pnpm typecheck
 pnpm --filter @specloop/core parse test/fixtures/url-shortener
 ```

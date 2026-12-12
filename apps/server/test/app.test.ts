@@ -31,7 +31,9 @@ async function setup(delayMs = 0) {
 
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), "specloop-server-"));
-  delete process.env.ANTHROPIC_API_KEY;
+  // Make sure no credentials leak in from the machine running the tests (env or `ant auth login`).
+  for (const k of ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_PROFILE"]) delete process.env[k];
+  process.env.ANTHROPIC_CONFIG_DIR = join(dir, "no-ant-config");
 });
 afterEach(async () => {
   await runs?.idle();
@@ -108,7 +110,7 @@ describe("runs", () => {
     expect((await post({})).statusCode).toBe(400);
     expect((await post({ feature: "002-slugify", mode: "rm -rf" })).statusCode).toBe(400);
     expect((await post({ feature: "../../etc" })).json().error).toMatch(/Unknown feature/);
-    expect((await post({ feature: "002-slugify", mode: "claude" })).json().error).toMatch(/ANTHROPIC_API_KEY/);
+    expect((await post({ feature: "002-slugify", mode: "claude" })).json().error).toMatch(/ant auth login/);
     expect((await app.inject("/runs/nope")).statusCode).toBe(404);
     expect((await app.inject("/runs/nope/events")).statusCode).toBe(404);
   });
