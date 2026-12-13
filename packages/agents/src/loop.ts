@@ -1,4 +1,4 @@
-import type { Block, LLM, ToolUse } from "./llm.js";
+import type { Block, LLM, LLMResponse, ToolUse } from "./llm.js";
 
 export interface Tool {
   name: string;
@@ -28,7 +28,7 @@ export class Budget {
   }
 }
 
-export type AgentStop = "finished" | "end_turn" | "max_turns" | "budget" | "refusal" | "max_tokens";
+export type AgentStop = "finished" | "end_turn" | "max_turns" | "budget" | "refusal" | "max_tokens" | "stopped";
 
 export interface AgentResult {
   stop: AgentStop;
@@ -38,8 +38,11 @@ export interface AgentResult {
 }
 
 export interface AgentEvents {
-  onTool?(name: string, input: Record<string, unknown>, ok: boolean): void;
+  /** After each tool call. `output` is what the model gets back. */
+  onTool?(name: string, input: Record<string, unknown>, ok: boolean, output: string): void;
   onText?(text: string): void;
+  /** After each model call, once its tokens are added to the budget. */
+  onModelCall?(): void;
 }
 
 /**
@@ -54,6 +57,8 @@ export async function runAgent(args: {
   budget: Budget;
   maxTurns?: number;
   events?: AgentEvents;
+  /** Stops the agent: an in-flight model call is aborted and no further tools run. */
+  signal?: AbortSignal;
 }): Promise<AgentResult> {
   const { llm, system, tools, budget, events } = args;
   const maxTurns = args.maxTurns ?? 40;
@@ -63,16 +68,31 @@ export async function runAgent(args: {
   ];
   const toolCalls: AgentResult["toolCalls"] = [];
   let summary = "";
+  const { signal } = args;
+  const stopped = (turns: number): AgentResult => ({ stop: "stopped", turns, summary, toolCalls });
 
   for (let turn = 1; turn <= maxTurns; turn++) {
+    if (signal?.aborted) return stopped(turn - 1);
     if (budget.exceeded) return { stop: "budget", turns: turn - 1, summary, toolCalls };
 
-    const res = await llm.complete({
-      system,
-      messages,
-      tools: tools.map(({ name, description, input_schema }) => ({ name, description, input_schema })),
-    });
+    let res: LLMResponse;
+    try {
+      res = await llm.complete(
+        {
+          system,
+          messages,
+          tools: tools.map(({ name, description, input_schema }) => ({ name, description, input_schema })),
+        },
+        signal ? { signal } : undefined,
+      );
+    } catch (e) {
+      if (signal?.aborted) return stopped(turn - 1);
+      throw e;
+    }
     budget.add(res.usage);
+    events?.onModelCall?.();
+    // A reply that arrived after the stop is not acted on.
+    if (signal?.aborted) return stopped(turn);
     messages.push({ role: "assistant", content: res.content });
 
     for (const b of res.content) {
@@ -127,7 +147,7 @@ export async function runAgent(args: {
         }
       }
       toolCalls.push({ name: use.name, ok: !isError });
-      events?.onTool?.(use.name, input, !isError);
+      events?.onTool?.(use.name, input, !isError, content);
       results.push({ type: "tool_result", tool_use_id: use.id, content, ...(isError ? { is_error: true } : {}) });
     }
     messages.push({ role: "user", content: results });

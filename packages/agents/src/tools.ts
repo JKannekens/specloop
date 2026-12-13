@@ -88,10 +88,17 @@ export function checkTool(sandbox: Sandbox, checks: Record<string, string>, time
       if (!cmd) throw new ToolError(`Unknown check. Use one of: ${names.join(", ")}`);
       const r = await sandbox.exec(cmd, timeoutMs);
       const out = (r.stdout + "\n" + r.stderr).trim().split("\n").slice(-80).join("\n");
-      const status = r.timedOut ? "TIMED OUT" : r.code === 0 ? "PASSED" : `FAILED (exit ${r.code})`;
+      const status = r.timedOut ? "TIMED OUT" : r.code === 0 ? PASSED : `FAILED (exit ${r.code})`;
       return `${name}: ${status}\n${out}`;
     },
   };
+}
+
+const PASSED = "PASSED";
+
+/** Whether a `run_check` result says the check passed. */
+export function checkPassed(check: string, output: string): boolean {
+  return output.startsWith(`${check}: ${PASSED}\n`);
 }
 
 export function finishTool(description: string): Tool {

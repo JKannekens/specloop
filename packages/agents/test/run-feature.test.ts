@@ -3,13 +3,23 @@ import { join } from "node:path";
 import { parseSpec, parseTasks } from "@specloop/core";
 import { LocalExecutor } from "@specloop/sandbox";
 import { describe, expect, it } from "vitest";
-import { demoFiles, runFeature, ScriptedLLM, slugifyDemo, toolUse, typescriptVitest, type RunEvent, type Toolchain } from "../src/index.js";
+import {
+  demoFiles,
+  runFeature,
+  ScriptedLLM,
+  slugifyDemo,
+  toolUse,
+  typescriptVitest,
+  type FileSnapshot,
+  type RunEvent,
+  type Toolchain,
+} from "../src/index.js";
 
 const ex = (f: string) => readFileSync(join(__dirname, "../../../examples/002-slugify", f), "utf8");
 // The sandbox package has vitest, typescript and @types/node installed: use it as the deps folder.
 const executor = new LocalExecutor(join(__dirname, "../../sandbox"));
 
-const { test: TEST, fixed: FIXED } = demoFiles;
+const { test: TEST, fixed: FIXED, buggy: BUGGY } = demoFiles;
 const scripted = () => slugifyDemo();
 
 describe("runFeature", () => {
@@ -48,6 +58,103 @@ describe("runFeature", () => {
     const builderCalls = llm.calls.filter((c) => /^You are the builder/.test(c.system));
     expect(builderCalls.every((c) => !JSON.stringify(c.messages).includes("toBe(\\\"a-b\\\")"))).toBe(true);
     expect(events.at(-1)).toMatchObject({ type: "run-end", status: "passed", iterations: 2 });
+  });
+
+  it("reports limits, live token totals, check results and file snapshots", async () => {
+    const llm = scripted();
+    const events: RunEvent[] = [];
+    const snapshots: FileSnapshot[] = [];
+    const result = await runFeature({
+      llm,
+      executor,
+      spec: parseSpec(ex("spec.md")),
+      plan: ex("plan.md"),
+      maxIterations: 3,
+      maxTokens: 50_000,
+      onEvent: (e) => events.push(e),
+      onFiles: (s) => void snapshots.push(s),
+    });
+    expect(result.status).toBe("passed");
+
+    expect(events[0]).toMatchObject({ type: "run-start", limits: { iterations: 3, tokens: 50_000 } });
+
+    // One usage event per model call, carrying the run's totals so far.
+    const usage = events.filter((e) => e.type === "usage");
+    expect(usage).toHaveLength(llm.calls.length);
+    expect(usage.at(-1)).toMatchObject({ agent: "builder", tokens: result.tokens });
+    expect(usage[0]).toMatchObject({ agent: "test-agent", tokens: { input: 1000, output: 200 } });
+
+    const checks = events.filter((e) => e.type === "tool" && e.name === "run_check");
+    expect(checks).toEqual([expect.objectContaining({ agent: "builder", ok: true, check: "typecheck", passed: true })]);
+
+    expect(snapshots.map((s) => `${s.stage}#${s.iteration}`)).toEqual(["tests#1", "src#1", "src#2"]);
+    expect(Object.keys(snapshots[0]!.files)).toEqual(["tests/US1-AS1.test.ts", "tests/US1-AS2.test.ts", "tests/US1-AS3.test.ts"]);
+    expect(snapshots[1]!.files).toEqual({ "src/index.ts": BUGGY });
+    expect(snapshots[2]!.files).toEqual({ "src/index.ts": FIXED });
+    const files = events.filter((e) => e.type === "files");
+    expect(files.map((e) => e.type === "files" && [e.stage, e.iteration, e.paths.length])).toEqual([
+      ["tests", 1, 3],
+      ["src", 1, 1],
+      ["src", 2, 1],
+    ]);
+    // The tests snapshot is announced before the builder starts.
+    const order = events.map((e) => (e.type === "files" ? `files:${e.stage}` : e.type === "agent-start" ? `start:${e.agent}` : ""));
+    expect(order.indexOf("files:tests")).toBeLessThan(order.indexOf("start:builder"));
+  });
+
+  it("reports a failing check as not passed", async () => {
+    const llm = new ScriptedLLM()
+      .on(
+        /^You are the test author/,
+        [toolUse("write_file", { path: "tests/US1-AS1.test.ts", content: TEST("US1-AS1", 'expect(slugify("Hello World")).toBe("hello-world");') })],
+        [toolUse("finish", { summary: "ok" })],
+      )
+      .on(
+        /^You are the builder/,
+        [toolUse("write_file", { path: "src/index.ts", content: "export const slugify = (s: string): number => s;" }), toolUse("run_check", { check: "typecheck" })],
+        [toolUse("write_file", { path: "src/index.ts", content: FIXED }), toolUse("finish", { summary: "done" })],
+      );
+    const spec = parseSpec(ex("spec.md"));
+    spec.clauses = spec.clauses.filter((c) => c.id === "US1-AS1" || c.kind !== "acceptance");
+    const events: RunEvent[] = [];
+    await runFeature({ llm, executor, spec, plan: ex("plan.md"), onEvent: (e) => events.push(e) });
+    const check = events.find((e) => e.type === "tool" && e.name === "run_check");
+    expect(check).toMatchObject({ ok: true, check: "typecheck", passed: false });
+  });
+
+  it("stops when its signal is aborted and ignores the reply that arrives after", async () => {
+    const stop = new AbortController();
+    const llm = new ScriptedLLM()
+      .on(
+        /^You are the test author/,
+        [toolUse("write_file", { path: "tests/US1-AS1.test.ts", content: TEST("US1-AS1", 'expect(slugify("Hello World")).toBe("hello-world");') })],
+        [toolUse("finish", { summary: "ok" })],
+      )
+      .on(/^You are the builder/, () => {
+        stop.abort(); // the user presses Stop while the builder's first call is in flight
+        return [toolUse("write_file", { path: "src/index.ts", content: FIXED }), toolUse("finish", { summary: "done" })];
+      });
+    const spec = parseSpec(ex("spec.md"));
+    spec.clauses = spec.clauses.filter((c) => c.id === "US1-AS1" || c.kind !== "acceptance");
+    const events: RunEvent[] = [];
+    const snapshots: FileSnapshot[] = [];
+    const result = await runFeature({
+      llm,
+      executor,
+      spec,
+      plan: ex("plan.md"),
+      signal: stop.signal,
+      onEvent: (e) => events.push(e),
+      onFiles: (s) => void snapshots.push(s),
+    });
+
+    expect(result.status).toBe("stopped");
+    expect(result.iterations).toBe(1);
+    expect(events.some((e) => e.type === "verify")).toBe(false);
+    expect(events.some((e) => e.type === "tool" && e.agent === "builder")).toBe(false);
+    expect(events.find((e) => e.type === "agent-end" && e.agent === "builder")).toMatchObject({ stop: "stopped" });
+    expect(events.at(-1)).toMatchObject({ type: "run-end", status: "stopped", iterations: 1 });
+    expect(snapshots.map((s) => s.stage)).toEqual(["tests"]);
   });
 
   it("sends broken test files back to the test agent, not the builder", async () => {
