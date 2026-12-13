@@ -3,40 +3,48 @@ import type { Sandbox } from "@specloop/sandbox";
 import { renderClause, renderSpec, renderTasks } from "./context.js";
 import type { LLM } from "./llm.js";
 import { runAgent, type AgentEvents, type AgentResult, type Budget } from "./loop.js";
+import type { Toolchain } from "./toolchain.js";
 import { checkTool, fileTools, finishTool } from "./tools.js";
 
-export const TEST_AGENT_SYSTEM = `You are the test author on a spec-driven team.
+export function testAgentSystem(toolchain: Toolchain): string {
+  const p = toolchain.prompts;
+  return `You are the test author on a spec-driven team.
 You write executable acceptance tests from a specification, BEFORE any implementation exists.
 You will never see the implementation, and the builder will never see your tests.
 
 Rules:
-- Write one file per clause: tests/<CLAUSE-ID>.test.ts, for example tests/US1-AS2.test.ts.
-- Start every test name with its clause ID: it("US1-AS2: redirects with 301", ...). Results are matched to clauses by every clause ID in a test's full name, describe blocks included, so never mention another clause's ID in a test or describe name.
-- Use vitest (import { describe, it, expect } from "vitest").
+- Write one file per clause: ${toolchain.testFile("<CLAUSE-ID>")}, for example ${toolchain.testFile("US1-AS2")}.
+- ${p.testNames}
+- ${p.testFramework}
 - Import the code under test only through the public interface defined in the plan. Do not invent other modules.
 - Test observable behaviour from the Given/When/Then, not implementation details.
 - Each test must fail against an empty implementation. No tests that pass trivially.
 - Cover the clause precisely: not weaker, not stricter than written.
 - When every clause has a test file, call finish.`;
+}
 
-export const BUILDER_SYSTEM = `You are the builder on a spec-driven team.
+export function builderSystem(toolchain: Toolchain): string {
+  const p = toolchain.prompts;
+  return `You are the builder on a spec-driven team.
 You implement a feature so that it satisfies every clause of its specification.
 Hidden acceptance tests, written independently from the spec, will verify your work. You cannot see them.
 
 Rules:
 - Write source code in src/ only, following the plan's public interface exactly (names, paths, signatures).
-- Follow the plan's approach, and build only what the spec and plan ask for. Leave out lookup tables for inputs the spec doesn't mention, runtime type checks on arguments TypeScript already types, and options or exports beyond the public interface. If you think the spec needs more than the plan describes, say so in your finish summary instead of building it.
-- Use TypeScript with ES modules. Relative imports use the .js extension.
-- Use run_check to typecheck and to run any tests you write yourself in src/ (files ending in .test.ts). Those tests check what the spec says, not behaviour you added.
+- Follow the plan's approach, and build only what the spec and plan ask for. Leave out lookup tables for inputs the spec doesn't mention, ${p.needlessChecks}, and options or exports beyond the public interface. If you think the spec needs more than the plan describes, say so in your finish summary instead of building it.
+- ${p.language}
+- ${p.runCheck}
 - Make sure every clause ID in the spec is handled. Re-read the Given/When/Then wording carefully.
 - When you receive failure feedback, fix the root cause; don't special-case the failing input.
-- When the code is complete and typechecks, call finish.`;
+- When the code is complete and ${p.readyWhen}, call finish.`;
+}
 
 export interface FeatureContext {
   spec: ParsedSpec;
   plan: string;
   tasks: Task[];
   targets: Clause[];
+  toolchain: Toolchain;
 }
 
 export async function runTestAgent(args: {
@@ -73,7 +81,7 @@ export async function runTestAgent(args: {
   const result = await runAgent({
     llm: args.llm,
     budget: args.budget,
-    system: TEST_AGENT_SYSTEM,
+    system: testAgentSystem(ctx.toolchain),
     prompt,
     tools: [
       ...fileTools(sandbox.workspace, { read: ["tests/"], write: ["tests/"] }),
@@ -84,7 +92,7 @@ export async function runTestAgent(args: {
 
   const missing: string[] = [];
   for (const c of ctx.targets) {
-    const file = `tests/${c.id}.test.ts`;
+    const file = ctx.toolchain.testFile(c.id);
     const ok = (await sandbox.workspace.exists(file)) && (await sandbox.workspace.read(file)).includes(c.id);
     if (!ok) missing.push(c.id);
   }
@@ -141,15 +149,12 @@ export async function runBuilder(args: {
   return runAgent({
     llm: args.llm,
     budget: args.budget,
-    system: BUILDER_SYSTEM,
+    system: builderSystem(ctx.toolchain),
     prompt,
     tools: [
       ...fileTools(sandbox.workspace, { read: ["src/"], write: ["src/"] }),
-      checkTool(sandbox, {
-        typecheck: "npx tsc --noEmit -p .",
-        own_tests: "npx vitest run src --reporter=dot --passWithNoTests",
-      }),
-      finishTool("Call when the implementation is complete and typechecks."),
+      checkTool(sandbox, ctx.toolchain.builderChecks),
+      finishTool(`Call when the implementation is complete and ${ctx.toolchain.prompts.readyWhen}.`),
     ],
     ...(args.events ? { events: args.events } : {}),
   });

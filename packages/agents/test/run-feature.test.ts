@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { parseSpec, parseTasks } from "@specloop/core";
 import { LocalExecutor } from "@specloop/sandbox";
 import { describe, expect, it } from "vitest";
-import { demoFiles, runFeature, ScriptedLLM, slugifyDemo, toolUse, type RunEvent } from "../src/index.js";
+import { demoFiles, runFeature, ScriptedLLM, slugifyDemo, toolUse, typescriptVitest, type RunEvent, type Toolchain } from "../src/index.js";
 
 const ex = (f: string) => readFileSync(join(__dirname, "../../../examples/002-slugify", f), "utf8");
 // The sandbox package has vitest, typescript and @types/node installed: use it as the deps folder.
@@ -71,6 +71,57 @@ describe("runFeature", () => {
     expect(result.status).toBe("passed");
     expect(events.filter((e) => e.type === "agent-start").map((e) => e.type === "agent-start" && `${e.agent}#${e.iteration}`))
       .toEqual(["test-agent#1", "test-agent#2", "builder#1"]);
+  });
+
+  it("uses the toolchain it is given for files, checks, verification and prompts", async () => {
+    let summarized = 0;
+    const toolchain: Toolchain = {
+      ...typescriptVitest,
+      name: "custom",
+      seed: { ...typescriptVitest.seed, "marker.txt": "seeded by the custom toolchain" },
+      testFile: (id) => `tests/${id}.spec.ts`,
+      builderChecks: { compile: "npx tsc --noEmit -p .", marker: "cat marker.txt" },
+      verify: {
+        ...typescriptVitest.verify,
+        summarize: (report, targets) => {
+          summarized++;
+          return typescriptVitest.verify.summarize(report, targets);
+        },
+      },
+      prompts: { ...typescriptVitest.prompts, testFramework: "Use the custom framework.", readyWhen: "compiles" },
+    };
+    const llm = new ScriptedLLM()
+      .on(
+        /^You are the test author/,
+        [toolUse("write_file", { path: "tests/US1-AS1.spec.ts", content: TEST("US1-AS1", 'expect(slugify("Hello World")).toBe("hello-world");') })],
+        [toolUse("finish", { summary: "ok" })],
+      )
+      .on(
+        /^You are the builder/,
+        [
+          toolUse("write_file", { path: "src/index.ts", content: FIXED }),
+          toolUse("run_check", { check: "compile" }),
+          toolUse("run_check", { check: "marker" }),
+        ],
+        (req) => {
+          const results = JSON.stringify(req.messages.at(-1));
+          if (!results.includes("compile: PASSED") || !results.includes("seeded by the custom toolchain")) throw new Error(results);
+          return [toolUse("finish", { summary: "done" })];
+        },
+      );
+    const spec = parseSpec(ex("spec.md"));
+    spec.clauses = spec.clauses.filter((c) => c.id === "US1-AS1" || c.kind !== "acceptance");
+    const result = await runFeature({ llm, executor, spec, plan: ex("plan.md"), toolchain });
+
+    expect(result.status).toBe("passed");
+    expect(summarized).toBe(2); // the red check and one verify
+    const [testAgent, builder] = [llm.calls[0]!, llm.calls.at(-1)!];
+    expect(testAgent.system).toContain("tests/<CLAUSE-ID>.spec.ts, for example tests/US1-AS2.spec.ts");
+    expect(testAgent.system).toContain("- Use the custom framework.");
+    expect(builder.system).toContain("When the code is complete and compiles, call finish.");
+    const tool = (name: string) => builder.tools.find((t) => t.name === name)!;
+    expect(tool("run_check").input_schema).toMatchObject({ properties: { check: { enum: ["compile", "marker"] } } });
+    expect(tool("finish").description).toBe("Call when the implementation is complete and compiles.");
   });
 
   it("refuses to start when the spec has open clarifications", async () => {
