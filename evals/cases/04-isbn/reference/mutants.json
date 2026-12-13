@@ -1,0 +1,30 @@
+[
+  {
+    "name": "no-x",
+    "breaks": "US1-AS3",
+    "description": "The ISBN-10 check character must be a digit; X is rejected",
+    "find": "if (!/^\\d{9}[\\dX]$/.test(s)) return false;",
+    "replace": "if (!/^\\d{10}$/.test(s)) return false;"
+  },
+  {
+    "name": "isbn13-length-only",
+    "breaks": "US1-AS4",
+    "description": "An ISBN-13 is accepted when it has 13 digits, without checking the checksum",
+    "find": "return /^\\d{13}$/.test(s) && check13(s.slice(0, 12)) === Number(s[12]);",
+    "replace": "return /^\\d{13}$/.test(s);"
+  },
+  {
+    "name": "case-sensitive-x",
+    "breaks": "US1-AS3",
+    "description": "A lowercase x is not accepted",
+    "find": "return text.replace(/[- ]/g, \"\").toUpperCase();",
+    "replace": "return text.replace(/[- ]/g, \"\");"
+  },
+  {
+    "name": "keeps-old-check-digit",
+    "breaks": "US2-AS1",
+    "description": "toIsbn13 prefixes 978 but keeps the ISBN-10 check character",
+    "find": "  return first12 + check13(first12);",
+    "replace": "  return \"978\" + s;"
+  }
+]

@@ -1,0 +1,83 @@
+# specloop evals
+
+How often does specloop turn a spec into code that really meets it? This package measures that
+on 15 small features: 5 easy, 5 medium and 5 hard (see [REVIEW.md](REVIEW.md) for every case).
+
+Each case in `cases/<id>/` has what specloop sees, `spec.md`, `plan.md` and `tasks.md`, plus a
+`reference/` folder specloop never sees:
+
+- `tests/reference.test.ts`: hidden tests for every acceptance scenario, requirement and edge
+  case. Each test name starts with its clause ID.
+- `solution/`: a reference implementation that passes them.
+- `mutants.json`: deliberately wrong versions of the solution, each a single text replacement that
+  breaks one acceptance clause.
+
+## What a run measures
+
+The runner calls specloop's real entry point, `runFeature`, with the production settings
+(`claude-opus-5-5`, effort `high`, 4 builder iterations, 3M token budget), then grades the result:
+
+| Metric | Meaning |
+|---|---|
+| **Ref pass** (headline) | The builder's final `src/` passes every hidden reference test. |
+| specloop pass | specloop itself reported PASSED. |
+| False pass | specloop reported PASSED, but hidden reference tests fail. |
+| False fail | specloop did not pass, yet the code passes every reference test. |
+| Ref accept. | Every reference test for an acceptance clause passes. specloop's own tests target only these, so a false pass with this at 100% means the gap is in requirements or edge cases. |
+| Ref tests | Share of reference tests that pass. |
+| Tests valid | Share of the test agent's tests that pass on the reference solution. A test that fails there expects the wrong behaviour. |
+| Mutants caught | Share of mutants that at least one valid test-agent test fails. |
+
+Each run also records tokens (with cache reads and writes), cost, time, builder iterations and
+tool calls.
+
+## Running it
+
+Everything below runs from the repo root and needs Docker with the runner image
+(`pnpm --filter @specloop/sandbox image`).
+
+Check the cases themselves (free, no model calls): every reference solution passes its tests,
+no reference test passes without code, every mutant is caught.
+
+```bash
+pnpm --filter @specloop/evals check-cases --docker
+```
+
+Check the harness (free): scripted models run through the real `runFeature` and grader, and an
+oracle, a do-nothing builder and vacuous tests must each score exactly as expected.
+
+```bash
+pnpm --filter @specloop/evals selftest
+```
+
+Run the eval (paid: real Opus calls). Results land in `.claude/hillclimb/specloop/baseline/`,
+one row per run in `results.jsonl`, with a transcript per run in `traces/` and the generated code,
+tests, events and grading details in `out/`. A rerun resumes where it stopped.
+
+```bash
+evals/node_modules/.bin/tsx evals/run-eval.mjs --flow .claude/hillclimb/specloop --variant baseline --model claude-opus-5-5 --reps 3
+```
+
+`SPECLOOP_EVAL_CASES=slugify,csv` limits the run to matching case IDs. The runner refuses to run
+after its own code changes until someone reviews it and passes `--approve-harness` once.
+
+After changing a case's reference tests or solution, re-grade saved runs from their stored code
+(no model calls), then summarize:
+
+```bash
+evals/node_modules/.bin/tsx evals/src/regrade.ts .claude/hillclimb/specloop/baseline "why"
+```
+
+Summarize a run:
+
+```bash
+evals/node_modules/.bin/tsx evals/src/summarize.ts .claude/hillclimb/specloop/baseline
+```
+
+## Caveats
+
+- The cases, reference tests and solutions were written by Claude (Opus 5.5), the same model
+  family specloop runs on, and reviewed by a human. Shared blind spots are possible.
+- 15 cases is small. Intervals count each case as one trial, so even 15 of 15 passing only
+  bounds the pass rate at 80–100%.
+- Results: [RESULTS.md](RESULTS.md).

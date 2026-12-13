@@ -1,0 +1,37 @@
+[
+  {
+    "name": "input-order",
+    "breaks": "US1-AS2",
+    "description": "Ready tasks are taken in the order they were given, first in, first out",
+    "find": "  while (ready.length) {\n    ready.sort(byCodeUnit);\n    const n = ready.shift()!;",
+    "replace": "  ready.splice(0, ready.length, ...Object.keys(tasks).filter((n) => waiting.get(n) === 0));\n  while (ready.length) {\n    const n = ready.shift()!;"
+  },
+  {
+    "name": "fifo-ready",
+    "breaks": "US1-AS3",
+    "description": "Newly ready tasks join the back of the queue instead of being sorted in",
+    "find": "  while (ready.length) {\n    ready.sort(byCodeUnit);",
+    "replace": "  ready.sort(byCodeUnit);\n  while (ready.length) {"
+  },
+  {
+    "name": "cycle-not-rotated",
+    "breaks": "US3-AS1",
+    "description": "The cycle starts wherever the search found it",
+    "find": "      const start = cycle.indexOf([...cycle].sort(byCodeUnit)[0]!);",
+    "replace": "      const start = 0;"
+  },
+  {
+    "name": "shallowest-wave",
+    "breaks": "US2-AS1",
+    "description": "A task goes in the wave after its earliest dependency instead of its latest",
+    "find": "w = deps.length ? 1 + Math.max(...deps.map(waveOf)) : 0;",
+    "replace": "w = deps.length ? 1 + Math.min(...deps.map(waveOf)) : 0;"
+  },
+  {
+    "name": "ignores-missing",
+    "breaks": "US3-AS3",
+    "description": "Dependencies that are not tasks are silently dropped",
+    "find": "    if (missing !== undefined) throw new MissingDependencyError(name, missing);",
+    "replace": "    if (missing !== undefined) g.set(name, deps.filter((d) => tasks[d] !== undefined));"
+  }
+]

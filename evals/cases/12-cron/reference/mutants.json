@@ -1,0 +1,37 @@
+[
+  {
+    "name": "day-fields-and",
+    "breaks": "US2-AS3",
+    "description": "When both day fields are restricted, a day must match both",
+    "find": "    if (domRestricted && dowRestricted) return dom || dow;\n",
+    "replace": ""
+  },
+  {
+    "name": "not-strictly-after",
+    "breaks": "US1-AS2",
+    "description": "The given minute itself can be returned",
+    "find": "const start = Math.floor(after.getTime() / MINUTE) * MINUTE + MINUTE;",
+    "replace": "const start = Math.ceil(after.getTime() / MINUTE) * MINUTE;"
+  },
+  {
+    "name": "month-zero-based",
+    "breaks": "US2-AS1",
+    "description": "Months are matched as 0-based",
+    "find": "!months.includes(d.getUTCMonth() + 1)",
+    "replace": "!months.includes(d.getUTCMonth())"
+  },
+  {
+    "name": "monday-is-zero",
+    "breaks": "US2-AS2",
+    "description": "Days of the week are counted from Monday",
+    "find": "const dow = weekdays.includes(d.getUTCDay());",
+    "replace": "const dow = weekdays.includes((d.getUTCDay() + 6) % 7);"
+  },
+  {
+    "name": "seconds-dropped",
+    "breaks": "US1-AS4",
+    "description": "The search starts at the given minute, so a time with seconds can return that same minute",
+    "find": "const start = Math.floor(after.getTime() / MINUTE) * MINUTE + MINUTE;",
+    "replace": "const start = Math.floor(after.getTime() / MINUTE) * MINUTE + (after.getTime() % MINUTE === 0 ? MINUTE : 0);"
+  }
+]

@@ -1,0 +1,30 @@
+[
+  {
+    "name": "off-by-one",
+    "breaks": "US1-AS1",
+    "description": "A line is broken when it would reach the width, not exceed it",
+    "find": "current.length + 1 + word.length <= width",
+    "replace": "current.length + 1 + word.length < width"
+  },
+  {
+    "name": "no-split",
+    "breaks": "US1-AS2",
+    "description": "Long words are left whole, so their line is longer than the width",
+    "find": "    while (word.length > width) {\n      out.push(word.slice(0, width));\n      word = word.slice(width);\n    }\n",
+    "replace": ""
+  },
+  {
+    "name": "flattens-lines",
+    "breaks": "US1-AS3",
+    "description": "Line breaks in the input are treated as spaces",
+    "find": "return text.split(\"\\n\").map((line) => wrapLine(line, width)).join(\"\\n\");",
+    "replace": "return wrapLine(text.replace(/\\n/g, \" \"), width);"
+  },
+  {
+    "name": "allows-fractional-width",
+    "breaks": "US1-AS4",
+    "description": "A width like 2.5 is accepted",
+    "find": "if (!Number.isInteger(width) || width < 1)",
+    "replace": "if (!(width >= 1))"
+  }
+]

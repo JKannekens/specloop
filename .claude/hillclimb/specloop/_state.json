@@ -1,0 +1,90 @@
+{
+  "flow": "specloop",
+  "description": "specloop builds each eval case's spec from scratch; hidden reference tests grade the result.",
+  "metrics": [
+    {
+      "id": "ref_pass",
+      "label": "Ref pass",
+      "kind": "binary"
+    },
+    {
+      "id": "specloop_pass",
+      "label": "specloop pass",
+      "kind": "binary"
+    },
+    {
+      "id": "false_pass",
+      "label": "False pass",
+      "kind": "binary",
+      "better": "lower"
+    },
+    {
+      "id": "false_fail",
+      "label": "False fail",
+      "kind": "binary",
+      "better": "lower"
+    },
+    {
+      "id": "ref_acc",
+      "label": "Ref accept.",
+      "kind": "binary"
+    },
+    {
+      "id": "ref_frac",
+      "label": "Ref tests",
+      "kind": "float",
+      "scale": 1
+    },
+    {
+      "id": "test_valid",
+      "label": "Tests valid",
+      "kind": "float",
+      "scale": 1
+    },
+    {
+      "id": "mutation",
+      "label": "Mutants caught",
+      "kind": "float",
+      "scale": 1
+    }
+  ],
+  "perf_fields": [
+    {
+      "id": "cost_usd",
+      "label": "Cost",
+      "unit": "$"
+    },
+    {
+      "id": "latency_s",
+      "label": "Time",
+      "unit": "s"
+    },
+    {
+      "id": "in_tokens",
+      "label": "In tokens"
+    },
+    {
+      "id": "out_tokens",
+      "label": "Out tokens"
+    },
+    {
+      "id": "iterations",
+      "label": "Iterations"
+    },
+    {
+      "id": "tool_calls",
+      "label": "Tool calls"
+    }
+  ],
+  "metrics_md": "- **Ref pass** (headline): the builder's final src/ passes every hidden reference test (acceptance, requirement and edge-case clauses).\n- **specloop pass**: specloop itself reported PASSED.\n- **False pass**: specloop PASSED but the reference tests fail. **False fail**: specloop did not pass, yet the code passes every reference test.\n- **Ref accept.**: every reference test for an acceptance clause passes (the clauses specloop's own tests target).\n- **Ref tests**: share of reference tests that pass.\n- **Tests valid**: share of the test agent's tests that pass on the reference solution.\n- **Mutants caught**: share of the case's mutants (wrong versions of the reference solution) that at least one valid test-agent test fails.",
+  "harness_paths": [
+    "evals/src/cases.ts",
+    "evals/src/tests.ts",
+    "evals/src/record.ts",
+    "evals/src/run-case.ts",
+    "evals/src/grade.ts",
+    "evals/cases.json",
+    "evals/package.json"
+  ],
+  "harness_sha": "6cc568dbda86b16e6fde07d0950e01879a5494aa46dfff386cb57f37ec8d2ae8"
+}

@@ -1,0 +1,37 @@
+[
+  {
+    "name": "bare-number-is-seconds",
+    "breaks": "US1-AS4",
+    "description": "A number without a unit is read as seconds",
+    "find": "  const m = PATTERN.exec(t);",
+    "replace": "  if (/^\\d+$/.test(t)) return Number(t);\n  const m = PATTERN.exec(t);"
+  },
+  {
+    "name": "no-spaces-between-parts",
+    "breaks": "US1-AS2",
+    "description": "Parts must be written without spaces",
+    "find": "const PATTERN = /^(?:(\\d+)d)? *(?:(\\d+)h)? *(?:(\\d+)m)? *(?:(\\d+)s)?$/;",
+    "replace": "const PATTERN = /^(?:(\\d+)d)?(?:(\\d+)h)?(?:(\\d+)m)?(?:(\\d+)s)?$/;"
+  },
+  {
+    "name": "any-order",
+    "breaks": "US1-AS5",
+    "description": "Parts are summed in any order, and repeats are added up",
+    "find": "  const t = text.trim();\n  const m = PATTERN.exec(t);\n  if (t === \"\" || !m) throw new SyntaxError(`Not a duration: \"${text}\"`);\n  return UNITS.reduce((sum, [, secs], i) => sum + Number(m[i + 1] ?? 0) * secs, 0);",
+    "replace": "  const t = text.trim();\n  if (t === \"\" || !/^(?:\\d+[dhms] *)+$/.test(t)) throw new SyntaxError(`Not a duration: \"${text}\"`);\n  const per: Record<string, number> = { d: 86400, h: 3600, m: 60, s: 1 };\n  let sum = 0;\n  for (const [, n, u] of t.matchAll(/(\\d+)([dhms])/g)) sum += Number(n) * per[u!]!;\n  return sum;"
+  },
+  {
+    "name": "keeps-zero-units",
+    "breaks": "US2-AS1",
+    "description": "formatDuration writes every unit after the first non-zero one, including zeros",
+    "find": "    if (n > 0) parts.push(`${n}${unit}`);",
+    "replace": "    if (n > 0 || parts.length > 0) parts.push(`${n}${unit}`);"
+  },
+  {
+    "name": "zero-is-empty",
+    "breaks": "US2-AS2",
+    "description": "formatDuration(0) returns an empty string",
+    "find": "  if (seconds === 0) return \"0s\";\n",
+    "replace": ""
+  }
+]

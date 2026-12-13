@@ -1,0 +1,30 @@
+[
+  {
+    "name": "no-collapse",
+    "breaks": "US1-AS2",
+    "description": "Replaces each separator character with its own dash instead of collapsing runs",
+    "find": ".replace(/[^a-z0-9]+/g, \"-\")",
+    "replace": ".replace(/[^a-z0-9]/g, \"-\")"
+  },
+  {
+    "name": "spaces-only",
+    "breaks": "US1-AS2",
+    "description": "Only whitespace becomes a dash; symbols are kept",
+    "find": ".replace(/[^a-z0-9]+/g, \"-\")",
+    "replace": ".replace(/\\s+/g, \"-\")"
+  },
+  {
+    "name": "no-trim",
+    "breaks": "US1-AS2",
+    "description": "Leading and trailing dashes are left in place",
+    "find": "    .replace(/^-+|-+$/g, \"\");",
+    "replace": "    ;"
+  },
+  {
+    "name": "lowercase-last",
+    "breaks": "US1-AS1",
+    "description": "Lowercases after stripping non a-z characters, so capital letters are lost",
+    "find": "    .toLowerCase()\n    .replace(/[^a-z0-9]+/g, \"-\")",
+    "replace": "    .replace(/[^a-z0-9]+/g, \"-\")\n    .toLowerCase()"
+  }
+]

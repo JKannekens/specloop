@@ -1,0 +1,37 @@
+[
+  {
+    "name": "no-unescape",
+    "breaks": "US2-AS2",
+    "description": "Two quotes inside a quoted field are kept as two quotes",
+    "find": "            field += '\"';\n            i += 2;",
+    "replace": "            field += '\"\"';\n            i += 2;"
+  },
+  {
+    "name": "trailing-empty-row",
+    "breaks": "US1-AS2",
+    "description": "A line break at the end of the text adds an empty row",
+    "find": "    row = [];\n    if (i >= text.length) break;",
+    "replace": "    row = [];"
+  },
+  {
+    "name": "keeps-cr",
+    "breaks": "US1-AS3",
+    "description": "Only \\n ends a line, so \\r stays at the end of the last field",
+    "find": "text[j] === \"\\r\" && text[j + 1] === \"\\n\" ? 2 : 0",
+    "replace": "0"
+  },
+  {
+    "name": "line-break-ends-quote",
+    "breaks": "US2-AS3",
+    "description": "A line break ends a quoted field",
+    "find": "        if (ch === \"\\n\") line++;",
+    "replace": "        if (ch === \"\\n\") break;"
+  },
+  {
+    "name": "unclosed-is-fine",
+    "breaks": "US2-AS4",
+    "description": "A quoted field that is never closed runs to the end of the text instead of throwing",
+    "find": "if (i >= text.length) throw new CsvError(\"Quoted field is never closed\", fieldLine);",
+    "replace": "if (i >= text.length) break;"
+  }
+]

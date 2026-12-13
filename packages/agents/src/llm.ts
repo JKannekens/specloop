@@ -10,10 +10,22 @@ export interface LLMRequest {
   tools: { name: string; description: string; input_schema: Record<string, unknown> }[];
 }
 
+export interface LLMUsage {
+  /** All input tokens, including the cached ones counted separately below. */
+  input_tokens: number;
+  output_tokens: number;
+  /** Part of input_tokens read from the prompt cache, when the model reports it. */
+  cache_read_input_tokens?: number;
+  /** Part of input_tokens written to the prompt cache, when the model reports it. */
+  cache_creation_input_tokens?: number;
+}
+
 export interface LLMResponse {
   content: Block[];
   stop_reason: string | null;
-  usage: { input_tokens: number; output_tokens: number };
+  usage: LLMUsage;
+  /** The model that actually served the request, when known. */
+  model?: string;
 }
 
 /** The one thing agents need from a model. Swap in a fake for tests. */
@@ -89,14 +101,18 @@ export class ClaudeLLM implements LLM {
       tools: req.tools as Anthropic.Messages.Tool[],
     });
     const msg = await stream.finalMessage();
+    const cacheRead = msg.usage.cache_read_input_tokens ?? 0;
+    const cacheWrite = msg.usage.cache_creation_input_tokens ?? 0;
     return {
       content: msg.content as unknown as Block[],
       stop_reason: msg.stop_reason,
       usage: {
-        input_tokens:
-          msg.usage.input_tokens + (msg.usage.cache_read_input_tokens ?? 0) + (msg.usage.cache_creation_input_tokens ?? 0),
+        input_tokens: msg.usage.input_tokens + cacheRead + cacheWrite,
         output_tokens: msg.usage.output_tokens,
+        cache_read_input_tokens: cacheRead,
+        cache_creation_input_tokens: cacheWrite,
       },
+      model: msg.model,
     };
   }
 }
