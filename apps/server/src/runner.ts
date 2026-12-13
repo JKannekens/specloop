@@ -35,6 +35,8 @@ interface QueuedRun {
   project: Project;
   feature: Feature;
   llm: LLM;
+  /** Aborted by stop(), whether the run is still queued or already running. */
+  stop: AbortController;
 }
 
 /**
@@ -44,6 +46,8 @@ interface QueuedRun {
 export class RunManager {
   private queue: QueuedRun[] = [];
   private active: Promise<void> | undefined;
+  /** Runs that can still be stopped: queued or running. */
+  private readonly stoppable = new Map<string, AbortController>();
 
   constructor(
     private readonly store: RunStore,
@@ -70,13 +74,30 @@ export class RunManager {
       feature: featureId,
       mode,
       model: llm.model,
+      limits: { iterations: project.settings.maxIterations, tokens: project.settings.tokenBudget },
       state: "queued",
       createdAt: Date.now(),
     });
     const snapshot = structuredClone(meta); // the queued state, before the run mutates it
-    this.queue.push({ meta, project, feature, llm });
+    const stop = new AbortController();
+    this.stoppable.set(meta.id, stop);
+    this.queue.push({ meta, project, feature, llm, stop });
     void this.pump();
     return snapshot;
+  }
+
+  /**
+   * Stops a queued or running run. A queued run ends at once. A running one ends with state
+   * "stopped" at its next step: an in-flight model call is aborted, but a running check or
+   * verify finishes first. Does nothing for a run that has already ended.
+   */
+  async stop(id: string): Promise<void> {
+    this.stoppable.get(id)?.abort();
+    const i = this.queue.findIndex((q) => q.meta.id === id);
+    if (i < 0) return;
+    this.queue.splice(i, 1);
+    this.stoppable.delete(id);
+    await this.store.update(id, { state: "stopped", endedAt: Date.now() });
   }
 
   /** Resolves when the queue is empty. */
@@ -105,9 +126,15 @@ export class RunManager {
     return this.active;
   }
 
-  private async execute({ meta, project, feature, llm }: QueuedRun): Promise<void> {
+  private async execute({ meta, project, feature, llm, stop }: QueuedRun): Promise<void> {
     const { id } = meta;
     const { settings } = project;
+    if (stop.signal.aborted) {
+      // Stopped after it left the queue but before it started.
+      this.stoppable.delete(id);
+      await this.store.update(id, { state: "stopped", endedAt: Date.now() });
+      return;
+    }
     await this.store.update(id, { state: "running", startedAt: Date.now() });
     try {
       const result = await runFeature({
@@ -120,6 +147,8 @@ export class RunManager {
         maxIterations: settings.maxIterations,
         maxTokens: settings.tokenBudget,
         onEvent: (e: RunEvent) => void this.store.append(id, e),
+        onFiles: (s) => this.store.saveFiles(id, s),
+        signal: stop.signal,
       });
       await this.store.flush(id);
       await this.store.update(id, {
@@ -140,6 +169,8 @@ export class RunManager {
         endedAt: Date.now(),
         error: e instanceof Error ? e.message : String(e),
       });
+    } finally {
+      this.stoppable.delete(id);
     }
   }
 }

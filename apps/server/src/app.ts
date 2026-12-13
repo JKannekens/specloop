@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { FeatureRepo } from "./features.js";
 import { constitutionPath, type ProjectRepo } from "./projects.js";
 import { RunRequestError, type RunManager } from "./runner.js";
-import { FINAL_STATES, type RunMeta, type RunStore, type StoredEvent } from "./store.js";
+import { FILE_STAGES, FINAL_STATES, type RunMeta, type RunStore, type StoredEvent } from "./store.js";
 
 export interface AppDeps {
   store: RunStore;
@@ -25,6 +25,14 @@ const AfterQuery = z.object({ after: z.coerce.number().int().min(0).default(0) }
 const RunsQuery = z.object({ project: z.string().min(1).max(100).optional() });
 
 const PROJECT_NOT_FOUND = { error: "Project not found" };
+const RUN_NOT_FOUND = { error: "Run not found" };
+
+const FileParams = z.object({
+  id: z.string(),
+  stage: z.enum(FILE_STAGES as ["tests", "src"]),
+  iteration: z.coerce.number().int().positive(),
+  "*": z.string().min(1).max(500),
+});
 
 function featureSummaries(features: FeatureRepo) {
   return features.ids().map((id) => {
@@ -120,7 +128,33 @@ export function buildApp(deps: AppDeps): FastifyInstance {
 
   app.get<{ Params: { id: string } }>("/runs/:id", async (req, reply) => {
     const m = store.get(req.params.id);
-    return m ?? reply.code(404).send({ error: "Run not found" });
+    return m ?? reply.code(404).send(RUN_NOT_FOUND);
+  });
+
+  /** Stop a queued or running run. 202 with the run as it is now; a running run ends shortly after. */
+  app.post<{ Params: { id: string } }>("/runs/:id/stop", async (req, reply) => {
+    const m = store.get(req.params.id);
+    if (!m) return reply.code(404).send(RUN_NOT_FOUND);
+    if (FINAL_STATES.has(m.state)) return reply.code(409).send({ error: `Run has already ended: ${m.state}` });
+    await runs.stop(m.id);
+    return reply.code(202).send(store.get(m.id));
+  });
+
+  /** The run's saved files: the tests after each test-agent attempt, the source after each build. */
+  app.get<{ Params: { id: string } }>("/runs/:id/files", async (req, reply) => {
+    const m = store.get(req.params.id);
+    if (!m) return reply.code(404).send(RUN_NOT_FOUND);
+    return store.snapshots(m.id);
+  });
+
+  app.get("/runs/:id/files/:stage/:iteration/*", async (req, reply) => {
+    const p = FileParams.safeParse(req.params);
+    const m = p.success ? store.get(p.data.id) : undefined;
+    if (!p.success || !m) return reply.code(404).send({ error: "File not found" });
+    const content = await store.snapshotFile(m.id, p.data.stage, p.data.iteration, p.data["*"]);
+    if (content === undefined) return reply.code(404).send({ error: "File not found" });
+    // Agent-written code: plain text, never something a browser might render.
+    return reply.type("text/plain; charset=utf-8").header("X-Content-Type-Options", "nosniff").send(content);
   });
 
   /**
@@ -130,7 +164,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
    */
   app.get<{ Params: { id: string }; Querystring: { after?: string } }>("/runs/:id/events", async (req, reply) => {
     const meta = store.get(req.params.id);
-    if (!meta) return reply.code(404).send({ error: "Run not found" });
+    if (!meta) return reply.code(404).send(RUN_NOT_FOUND);
     const q = AfterQuery.safeParse(req.query);
     if (!q.success) return reply.code(400).send({ error: "Invalid ?after" });
     const lastId = Number(req.headers["last-event-id"]);

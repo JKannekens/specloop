@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FastifyInstance } from "fastify";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { slugifyDemo, type LLM } from "@specloop/agents";
+import { demoFiles, slugifyDemo, type LLM } from "@specloop/agents";
 import { buildApp } from "../src/app.js";
 import { loadProjects, PACKAGE_DEFAULTS, ProjectRepo, type Project, type RunSettings } from "../src/projects.js";
 import { RunManager, type RunnerConfig } from "../src/runner.js";
@@ -135,6 +135,13 @@ describe("features", () => {
     expect((await app.inject(`/projects/examples/features/${id}`)).statusCode).toBe(404);
   });
 
+  it("links each task to its user story's clauses", async () => {
+    const f = (await app.inject("/projects/examples/features/002-slugify")).json();
+    const t001 = f.tasks.tasks.find((t: { id: string }) => t.id === "T001");
+    expect(t001.story).toBe("US1");
+    expect(t001.clauseIds).toEqual(expect.arrayContaining(["US1-AS1", "US1-AS2", "US1-AS3"]));
+  });
+
   it("only finds a feature in its own project", async () => {
     expect((await app.inject("/projects/examples/features/001-copy")).statusCode).toBe(404);
     expect((await app.inject("/projects/other/features/002-slugify")).statusCode).toBe(404);
@@ -171,6 +178,73 @@ describe("runs", () => {
     expect(after.map((e) => e.seq)).toEqual([events.length - 1, events.length]);
     expect((await app.inject("/runs")).json<RunMeta[]>()[0]!.id).toBe(id);
     expect((await app.inject("/projects")).json()[0].lastRun).toMatchObject({ id, state: "passed" });
+  });
+
+  it("saves the tests and each build's source, and serves them", async () => {
+    await setup();
+    const { id } = (await demoRun()).json<RunMeta>();
+    await runs.idle();
+    expect(store.get(id)!.limits).toEqual({ iterations: PACKAGE_DEFAULTS.maxIterations, tokens: PACKAGE_DEFAULTS.tokenBudget });
+
+    expect((await app.inject(`/runs/${id}/files`)).json()).toEqual([
+      { stage: "tests", iteration: 1, files: ["tests/US1-AS1.test.ts", "tests/US1-AS2.test.ts", "tests/US1-AS3.test.ts"] },
+      { stage: "src", iteration: 1, files: ["src/index.ts"] },
+      { stage: "src", iteration: 2, files: ["src/index.ts"] },
+    ]);
+    const first = await app.inject(`/runs/${id}/files/src/1/src/index.ts`);
+    expect(first.statusCode).toBe(200);
+    expect(first.headers["content-type"]).toBe("text/plain; charset=utf-8");
+    expect(first.headers["x-content-type-options"]).toBe("nosniff");
+    expect(first.body).toBe(demoFiles.buggy);
+    expect((await app.inject(`/runs/${id}/files/src/2/src/index.ts`)).body).toBe(demoFiles.fixed);
+    expect((await app.inject(`/runs/${id}/files/tests/1/tests/US1-AS2.test.ts`)).body).toContain('toBe("a-b")');
+
+    // The events say when each snapshot was taken.
+    const events = (await app.inject(`/runs/${id}/events`)).json<StoredEvent[]>();
+    expect(events.filter((e) => e.type === "files").map((e) => e.type === "files" && `${e.stage}-${e.iteration}`)).toEqual([
+      "tests-1", "src-1", "src-2",
+    ]);
+
+    for (const url of [
+      `/runs/${id}/files/src/3/src/index.ts`,
+      `/runs/${id}/files/bin/1/src/index.ts`,
+      `/runs/${id}/files/src/0/src/index.ts`,
+      `/runs/${id}/files/src/1/src/missing.ts`,
+      `/runs/${id}/files/src/1/..%2F..%2Fmeta.json`,
+      `/runs/${id}/files/src/1/src/..%2F..%2F..%2Fmeta.json`,
+      `/runs/${id}/files/src/1/%2Fetc%2Fpasswd`,
+      `/runs/nope/files/src/1/src/index.ts`,
+    ]) {
+      expect((await app.inject(url)).statusCode, url).toBe(404);
+    }
+    expect((await app.inject("/runs/nope/files")).statusCode).toBe(404);
+    // The guard itself, not just the router: meta.json exists two folders up.
+    expect(await store.snapshotFile(id, "src", 1, "../../meta.json")).toBeUndefined();
+    expect(await store.snapshotFile(id, "src", 1, "src/index.ts")).toBe(demoFiles.buggy);
+    await expect(store.saveFiles(id, { stage: "src", iteration: 9, files: { "../../escape.ts": "x" } })).rejects.toThrow(/leaves its folder/);
+  });
+
+  it("stops a queued run at once and a running one at its next step", async () => {
+    await setup(100);
+    const a = (await demoRun()).json<RunMeta>().id;
+    const b = (await demoRun()).json<RunMeta>().id;
+    await new Promise((r) => setTimeout(r, 150));
+    expect(store.get(a)!.state).toBe("running");
+
+    const queued = await app.inject({ method: "POST", url: `/runs/${b}/stop` });
+    expect(queued.statusCode).toBe(202);
+    expect(queued.json()).toMatchObject({ id: b, state: "stopped" });
+
+    expect((await app.inject({ method: "POST", url: `/runs/${a}/stop` })).statusCode).toBe(202);
+    await runs.idle();
+    expect(store.get(a)).toMatchObject({ state: "stopped" });
+    const events = (await app.inject(`/runs/${a}/events`)).json<StoredEvent[]>();
+    expect(events.at(-1)).toMatchObject({ type: "run-end", status: "stopped" });
+    expect(events.some((e) => e.type === "verify")).toBe(false);
+    expect((await app.inject(`/runs/${b}/events`)).json()).toEqual([]);
+
+    expect((await app.inject({ method: "POST", url: `/runs/${a}/stop` })).statusCode).toBe(409);
+    expect((await app.inject({ method: "POST", url: "/runs/nope/stop" })).statusCode).toBe(404);
   });
 
   it("validates requests", async () => {

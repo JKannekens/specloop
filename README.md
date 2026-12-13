@@ -107,7 +107,7 @@ ignoring whitespace. Tests linked to changed clauses are stale.
 
 ```bash
 pnpm install
-pnpm test          # 100 tests across core, sandbox, agents and server
+pnpm test          # 103 tests across core, sandbox, agents and server
 pnpm typecheck
 pnpm --filter @specloop/core parse test/fixtures/url-shortener
 ```

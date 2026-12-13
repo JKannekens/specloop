@@ -1,15 +1,24 @@
 import { EventEmitter } from "node:events";
 import { appendFile, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
-import { join } from "node:path";
-import type { RunEvent, RunStatus } from "@specloop/agents";
-import { DEFAULT_PROJECT_ID } from "./projects.js";
+import { dirname, join, relative, resolve, sep } from "node:path";
+import type { FileSnapshot, FileStage, RunEvent, RunStatus } from "@specloop/agents";
+import { DEFAULT_PROJECT_ID, inside } from "./projects.js";
 
 export type RunMode = "demo" | "claude";
 export type RunState = "queued" | "running" | "interrupted" | "crashed" | RunStatus;
 
 export const FINAL_STATES: ReadonlySet<RunState> = new Set([
-  "interrupted", "crashed", "passed", "failed", "blocked", "tests-incomplete", "budget-exceeded", "agent-stopped",
+  "interrupted", "crashed", "passed", "failed", "blocked", "tests-incomplete", "budget-exceeded", "agent-stopped", "stopped",
 ]);
+
+export const FILE_STAGES: readonly FileStage[] = ["tests", "src"];
+
+/** One saved copy of a run's tests/ or src/, as listed by `GET /runs/:id/files`. */
+export interface SnapshotInfo {
+  stage: FileStage;
+  iteration: number;
+  files: string[];
+}
 
 export interface RunMeta {
   id: string;
@@ -19,6 +28,8 @@ export interface RunMeta {
   model?: string;
   state: RunState;
   createdAt: number;
+  /** The run's build limit and token budget, from its project's settings. Missing on older runs. */
+  limits?: { iterations: number; tokens: number };
   startedAt?: number;
   endedAt?: number;
   /** Filled in when the run ends. */
@@ -132,6 +143,43 @@ export class RunStore {
       .filter((e) => e.seq > afterSeq);
   }
 
+  /** Save a copy of the tests after a test-agent attempt, or of the source after a build. */
+  async saveFiles(id: string, s: FileSnapshot): Promise<void> {
+    if (!this.meta.has(id)) throw new Error(`Unknown run ${id}`);
+    const base = this.snapshotDir(id, s.stage, s.iteration);
+    await mkdir(base, { recursive: true });
+    for (const [path, content] of Object.entries(s.files)) {
+      const abs = resolve(base, path);
+      if (abs === base || !inside(base, abs)) throw new Error(`Snapshot path leaves its folder: ${path}`);
+      await mkdir(dirname(abs), { recursive: true });
+      await writeFile(abs, content);
+    }
+  }
+
+  /** A run's snapshots: the tests first, then each build, in order. */
+  async snapshots(id: string): Promise<SnapshotInfo[]> {
+    const root = join(this.dir, id, "files");
+    const out: SnapshotInfo[] = [];
+    for (const name of await readdir(root).catch(() => [] as string[])) {
+      const m = /^(tests|src)-([1-9]\d*)$/.exec(name);
+      if (!m) continue;
+      out.push({ stage: m[1] as FileStage, iteration: Number(m[2]), files: await listFiles(join(root, name)) });
+    }
+    return out.sort((a, b) => FILE_STAGES.indexOf(a.stage) - FILE_STAGES.indexOf(b.stage) || a.iteration - b.iteration);
+  }
+
+  /** One file from a snapshot, or undefined when there is no such file. */
+  async snapshotFile(id: string, stage: FileStage, iteration: number, path: string): Promise<string | undefined> {
+    const base = this.snapshotDir(id, stage, iteration);
+    const abs = resolve(base, path);
+    if (abs === base || !inside(base, abs)) return undefined;
+    return readFile(abs, "utf8").catch(() => undefined);
+  }
+
+  private snapshotDir(id: string, stage: FileStage, iteration: number): string {
+    return join(this.dir, id, "files", `${stage}-${iteration}`);
+  }
+
   /** Live events and state changes for one run. Returns an unsubscribe function. */
   subscribe(id: string, onEvent: (e: StoredEvent) => void, onMeta?: (m: RunMeta) => void): () => void {
     this.bus.on(`event:${id}`, onEvent);
@@ -145,4 +193,18 @@ export class RunStore {
   private saveMeta(m: RunMeta): Promise<void> {
     return writeFile(join(this.dir, m.id, "meta.json"), JSON.stringify(m, null, 2));
   }
+}
+
+/** Every file under `root`, as sorted paths relative to it with forward slashes. */
+async function listFiles(root: string): Promise<string[]> {
+  const out: string[] = [];
+  const walk = async (dir: string) => {
+    for (const e of await readdir(dir, { withFileTypes: true })) {
+      const abs = join(dir, e.name);
+      if (e.isDirectory()) await walk(abs);
+      else if (e.isFile()) out.push(relative(root, abs).split(sep).join("/"));
+    }
+  };
+  await walk(root);
+  return out.sort();
 }

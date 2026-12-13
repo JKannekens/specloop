@@ -142,7 +142,8 @@ function build(entry: z.infer<typeof Entry>, opts: LoadOptions): Project {
   return { id: entry.id, name: entry.name ?? entry.id, root, specsDir: entry.specsDir, settings, features: new FeatureRepo(specs) };
 }
 
-function inside(parent: string, child: string): boolean {
+/** Whether `child` is `parent` or a path under it. */
+export function inside(parent: string, child: string): boolean {
   const rel = relative(parent, child);
   return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
 }

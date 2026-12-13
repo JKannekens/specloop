@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { parseSpec, parseTasks, validate, type Issue, type ParsedSpec, type ParsedTasks } from "@specloop/core";
+import { linkTasks, parseSpec, parseTasks, validate, type Issue, type ParsedSpec, type ParsedTasks } from "@specloop/core";
 
 export const SAFE_ID = /^[A-Za-z0-9][\w.-]*$/;
 
@@ -35,7 +35,9 @@ export class FeatureRepo {
     const read = (f: string) => (existsSync(join(dir, f)) ? readFileSync(join(dir, f), "utf8") : undefined);
     const spec = parseSpec(read("spec.md")!, "spec.md");
     const tasksRaw = read("tasks.md");
-    const tasks = tasksRaw ? parseTasks(tasksRaw, "tasks.md") : undefined;
-    return { id, dir, spec, plan: read("plan.md") ?? "", ...(tasks ? { tasks } : {}), issues: validate(spec, tasks) };
+    const parsed = tasksRaw ? parseTasks(tasksRaw, "tasks.md") : undefined;
+    // Each task's clauseIds lists the clauses of its user story, for the dashboard's clause view.
+    const tasks = parsed ? { ...parsed, tasks: linkTasks(spec, parsed) } : undefined;
+    return { id, dir, spec, plan: read("plan.md") ?? "", ...(tasks ? { tasks } : {}), issues: validate(spec, parsed) };
   }
 }
