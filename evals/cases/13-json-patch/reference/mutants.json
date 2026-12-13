@@ -1,0 +1,44 @@
+[
+  {
+    "name": "add-overwrites-array-item",
+    "breaks": "US1-AS2",
+    "description": "add at an array index replaces the item instead of inserting",
+    "find": "if (Array.isArray(parent)) parent.splice(arrayIndex(parent, key, true), 0, value);",
+    "replace": "if (Array.isArray(parent)) parent[arrayIndex(parent, key, true)] = value;"
+  },
+  {
+    "name": "mutates-input",
+    "breaks": "US3-AS2",
+    "description": "Operations are applied to the caller's document directly",
+    "find": "  let doc = structuredClone(document);",
+    "replace": "  let doc = document;"
+  },
+  {
+    "name": "decode-order",
+    "breaks": "US3-AS3",
+    "description": "~0 is decoded before ~1, so ~01 becomes / instead of ~1",
+    "find": ".map((k) => k.replace(/~1/g, \"/\").replace(/~0/g, \"~\"));",
+    "replace": ".map((k) => k.replace(/~0/g, \"~\").replace(/~1/g, \"/\"));"
+  },
+  {
+    "name": "test-key-order",
+    "breaks": "US2-AS3",
+    "description": "test compares JSON text, so key order matters",
+    "find": "      if (!deepEqual(get(doc, keys), needValue(op))) throw new Failure(\"Test failed\");",
+    "replace": "      if (JSON.stringify(get(doc, keys)) !== JSON.stringify(needValue(op))) throw new Failure(\"Test failed\");"
+  },
+  {
+    "name": "index-one-based",
+    "breaks": "US3-AS1",
+    "description": "PatchError's index counts from 1",
+    "find": "      throw new PatchError(e instanceof Error ? e.message : String(e), index);",
+    "replace": "      throw new PatchError(e instanceof Error ? e.message : String(e), index + 1);"
+  },
+  {
+    "name": "no-dash",
+    "breaks": "US1-AS3",
+    "description": "- is not accepted as the end of an array",
+    "find": "  if (forAdd && key === \"-\") return arr.length;\n",
+    "replace": ""
+  }
+]

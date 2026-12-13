@@ -1,0 +1,37 @@
+[
+  {
+    "name": "leftover-to-first",
+    "breaks": "US2-AS3",
+    "description": "Leftover cents go to the first parts instead of the largest remainders",
+    "find": "order.sort((a, b) => b.r - a.r || a.i - b.i);",
+    "replace": "order.sort((a, b) => a.i - b.i);"
+  },
+  {
+    "name": "floors-negatives",
+    "breaks": "US2-AS4",
+    "description": "A negative total is split directly, so the extra cents land on the wrong parts",
+    "find": "  if (totalCents < 0) return allocate(-totalCents, weights).map((c) => (c === 0 ? 0 : -c));\n",
+    "replace": ""
+  },
+  {
+    "name": "drops-leftover",
+    "breaks": "US2-AS2",
+    "description": "Leftover cents are never handed out, so the parts add up to less than the total",
+    "find": "let left = totalCents - parts.reduce((a, b) => a + b, 0);",
+    "replace": "let left = 0;"
+  },
+  {
+    "name": "even-extra-to-last",
+    "breaks": "US1-AS1",
+    "description": "splitEvenly gives the extra cents to the last people",
+    "find": "return allocate(totalCents, Array.from({ length: people }, () => 1));",
+    "replace": "return allocate(totalCents, Array.from({ length: people }, () => 1)).reverse();"
+  },
+  {
+    "name": "allows-zero-weights",
+    "breaks": "US2-AS5",
+    "description": "All-zero weights are accepted and produce NaN",
+    "find": "  if (sum === 0) throw new RangeError(\"At least one weight must be positive\");\n",
+    "replace": ""
+  }
+]

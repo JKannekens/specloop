@@ -1,0 +1,44 @@
+[
+  {
+    "name": "no-cap",
+    "breaks": "US1-AS3",
+    "description": "Tokens keep building up past the capacity",
+    "find": "this.tokens = Math.min(this.capacity, this.tokens + ((t - this.last) / 1000) * this.rate);",
+    "replace": "this.tokens = this.tokens + ((t - this.last) / 1000) * this.rate;"
+  },
+  {
+    "name": "failed-take-empties",
+    "breaks": "US2-AS2",
+    "description": "A failed take throws away the remaining tokens",
+    "find": "    if (this.tokens < cost) return false;",
+    "replace": "    if (this.tokens < cost) {\n      this.tokens = 0;\n      return false;\n    }"
+  },
+  {
+    "name": "starts-empty",
+    "breaks": "US1-AS1",
+    "description": "A new limiter starts with no tokens",
+    "find": "    this.tokens = options.capacity;",
+    "replace": "    this.tokens = 0;"
+  },
+  {
+    "name": "wait-in-seconds",
+    "breaks": "US3-AS1",
+    "description": "msUntil returns seconds instead of milliseconds",
+    "find": "return Math.ceil(((cost - this.tokens) / this.rate) * 1000);",
+    "replace": "return Math.ceil((cost - this.tokens) / this.rate);"
+  },
+  {
+    "name": "refill-per-ms",
+    "breaks": "US1-AS2",
+    "description": "The refill rate is applied per millisecond instead of per second",
+    "find": "this.tokens + ((t - this.last) / 1000) * this.rate",
+    "replace": "this.tokens + (t - this.last) * this.rate"
+  },
+  {
+    "name": "cost-over-capacity",
+    "breaks": "US2-AS3",
+    "description": "A cost larger than the capacity is accepted and simply never succeeds",
+    "find": "if (!positive(cost) || cost > this.capacity)",
+    "replace": "if (!positive(cost))"
+  }
+]

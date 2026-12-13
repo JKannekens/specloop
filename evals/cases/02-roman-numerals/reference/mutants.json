@@ -1,0 +1,30 @@
+[
+  {
+    "name": "accepts-non-standard",
+    "breaks": "US2-AS3",
+    "description": "fromRoman only checks the letters, so IIII and IC are read instead of rejected",
+    "find": "!STANDARD.test(up)",
+    "replace": "!/^[IVXLCDM]+$/.test(up)"
+  },
+  {
+    "name": "upper-bound-4000",
+    "breaks": "US1-AS3",
+    "description": "toRoman accepts 4000 and writes MMMM",
+    "find": "n > 3999",
+    "replace": "n > 4000"
+  },
+  {
+    "name": "case-sensitive",
+    "breaks": "US2-AS2",
+    "description": "fromRoman does not uppercase its input",
+    "find": "const up = text.toUpperCase();",
+    "replace": "const up = text;"
+  },
+  {
+    "name": "no-subtractive",
+    "breaks": "US1-AS2",
+    "description": "toRoman writes 4 as IIII and 9 as VIIII",
+    "find": "[1000, \"M\"], [900, \"CM\"], [500, \"D\"], [400, \"CD\"], [100, \"C\"], [90, \"XC\"],\n  [50, \"L\"], [40, \"XL\"], [10, \"X\"], [9, \"IX\"], [5, \"V\"], [4, \"IV\"], [1, \"I\"],",
+    "replace": "[1000, \"M\"], [500, \"D\"], [100, \"C\"], [50, \"L\"], [10, \"X\"], [5, \"V\"], [1, \"I\"],"
+  }
+]

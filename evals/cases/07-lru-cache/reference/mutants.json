@@ -1,0 +1,37 @@
+[
+  {
+    "name": "get-not-a-use",
+    "breaks": "US1-AS2",
+    "description": "get does not move the entry, so eviction is first in, first out",
+    "find": "    if (!e) return undefined;\n    this.entries.delete(key);\n    this.entries.set(key, e);\n    return e.value;",
+    "replace": "    if (!e) return undefined;\n    return e.value;"
+  },
+  {
+    "name": "ttl-off-by-one",
+    "breaks": "US2-AS2",
+    "description": "An entry expires only after ttlMs has passed, not when it is reached",
+    "find": "this.now() >= e.setAt + this.ttlMs",
+    "replace": "this.now() > e.setAt + this.ttlMs"
+  },
+  {
+    "name": "get-extends-ttl",
+    "breaks": "US2-AS4",
+    "description": "get restarts the entry's time to live",
+    "find": "    this.entries.delete(key);\n    this.entries.set(key, e);\n    return e.value;",
+    "replace": "    this.entries.delete(key);\n    this.entries.set(key, { value: e.value, setAt: this.now() });\n    return e.value;"
+  },
+  {
+    "name": "has-is-a-use",
+    "breaks": "US3-AS2",
+    "description": "has moves the entry to most recently used",
+    "find": "    return this.live(key) !== undefined;\n  }\n\n  delete",
+    "replace": "    const e = this.live(key);\n    if (e) {\n      this.entries.delete(key);\n      this.entries.set(key, e);\n    }\n    return e !== undefined;\n  }\n\n  delete"
+  },
+  {
+    "name": "set-existing-in-place",
+    "breaks": "US1-AS3",
+    "description": "Setting an existing key updates it in place without making it most recently used",
+    "find": "    if (this.entries.has(key)) {\n      this.entries.delete(key);\n    } else {",
+    "replace": "    const old = this.entries.get(key);\n    if (old) {\n      old.value = value;\n      old.setAt = setAt;\n      return;\n    } else {"
+  }
+]

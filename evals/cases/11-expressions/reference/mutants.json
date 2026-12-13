@@ -1,0 +1,37 @@
+[
+  {
+    "name": "power-left",
+    "breaks": "US1-AS4",
+    "description": "Powers group from the left",
+    "find": "    const base = atom();\n    if (isOp(\"^\")) {\n      i++;\n      return base ** negation();\n    }\n    return base;",
+    "replace": "    let v = atom();\n    while (isOp(\"^\")) {\n      i++;\n      v = v ** atom();\n    }\n    return v;"
+  },
+  {
+    "name": "minus-binds-tighter",
+    "breaks": "US1-AS5",
+    "description": "A leading minus is applied to the base before the power",
+    "find": "  function negation(): number {\n    if (isOp(\"-\")) {\n      i++;\n      return -negation();\n    }\n    return power();\n  }\n\n  function power(): number {\n    const base = atom();",
+    "replace": "  function negation(): number {\n    return power();\n  }\n\n  function power(): number {\n    let sign = 1;\n    while (isOp(\"-\")) {\n      i++;\n      sign = -sign;\n    }\n    const base = sign * atom();"
+  },
+  {
+    "name": "subtract-right",
+    "breaks": "US1-AS3",
+    "description": "Addition and subtraction group from the right",
+    "find": "      const r = product();",
+    "replace": "      const r = sum();"
+  },
+  {
+    "name": "divide-by-zero-infinity",
+    "breaks": "US3-AS1",
+    "description": "Division by zero returns Infinity instead of throwing",
+    "find": "        if (r === 0) throw new ExpressionError(\"Division by zero\", op.pos);\n",
+    "replace": ""
+  },
+  {
+    "name": "position-one-based",
+    "breaks": "US3-AS2",
+    "description": "Unexpected tokens are reported one character too far to the right",
+    "find": "    throw new ExpressionError(`Unexpected \"${t.value}\"`, t.pos);",
+    "replace": "    throw new ExpressionError(`Unexpected \"${t.value}\"`, t.pos + 1);"
+  }
+]

@@ -39,6 +39,28 @@ importers:
         specifier: ^3.2.7
         version: 3.2.7(@types/debug@4.1.13)(@types/node@22.20.8)(tsx@4.23.15)
 
+  evals:
+    dependencies:
+      '@specloop/agents':
+        specifier: workspace:*
+        version: link:../packages/agents
+      '@specloop/core':
+        specifier: workspace:*
+        version: link:../packages/core
+      '@specloop/sandbox':
+        specifier: workspace:*
+        version: link:../packages/sandbox
+    devDependencies:
+      '@types/node':
+        specifier: ^22.10.0
+        version: 22.20.8
+      tsx:
+        specifier: ^4.19.0
+        version: 4.23.15
+      typescript:
+        specifier: ^5.7.0
+        version: 5.9.3
+
   packages/agents:
     dependencies:
       '@anthropic-ai/sdk':

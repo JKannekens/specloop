@@ -1,0 +1,44 @@
+[
+  {
+    "name": "string-compare",
+    "breaks": "US1-AS1",
+    "description": "Major, minor and patch compare as strings, so 10 sorts before 2",
+    "find": "    if (a[k] !== b[k]) return a[k] < b[k] ? -1 : 1;",
+    "replace": "    if (a[k] !== b[k]) return String(a[k]) < String(b[k]) ? -1 : 1;"
+  },
+  {
+    "name": "prerelease-higher",
+    "breaks": "US1-AS2",
+    "description": "A prerelease sorts after its release",
+    "find": "a.pre.length === b.pre.length ? 0 : a.pre.length ? -1 : 1;",
+    "replace": "a.pre.length === b.pre.length ? 0 : a.pre.length ? 1 : -1;"
+  },
+  {
+    "name": "numeric-after-text",
+    "breaks": "US1-AS3",
+    "description": "Numeric prerelease identifiers sort after alphanumeric ones",
+    "find": "    if (typeof x === \"number\") return -1;\n    if (typeof y === \"number\") return 1;",
+    "replace": "    if (typeof x === \"number\") return 1;\n    if (typeof y === \"number\") return -1;"
+  },
+  {
+    "name": "caret-zero-like-major",
+    "breaks": "US2-AS2",
+    "description": "^0.y.z allows any 0.x version",
+    "find": "v.major > 0 ? release(v.major + 1, 0, 0) : v.minor > 0 ? release(0, v.minor + 1, 0) : release(0, 0, v.patch + 1);",
+    "replace": "release(v.major + 1, 0, 0);"
+  },
+  {
+    "name": "prereleases-always-match",
+    "breaks": "US2-AS6",
+    "description": "A prerelease matches any range it is inside of",
+    "find": "  if (v.pre.length === 0) return true;",
+    "replace": "  if (v.pre.length >= 0) return true;"
+  },
+  {
+    "name": "or-as-and",
+    "breaks": "US2-AS5",
+    "description": "Every || part must match",
+    "find": "  return parseRange(range).some((part) => matchesPart(part, v));",
+    "replace": "  return parseRange(range).every((part) => matchesPart(part, v));"
+  }
+]

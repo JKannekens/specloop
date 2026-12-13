@@ -50,7 +50,7 @@ async function fakeApi(): Promise<{ url: string; headers: IncomingHttpHeaders[] 
       res.writeHead(200, { "content-type": "text/event-stream" });
       send("message_start", {
         type: "message_start",
-        message: { id: "msg_1", type: "message", role: "assistant", model: "claude-opus-5-5", content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 5, output_tokens: 0 } },
+        message: { id: "msg_1", type: "message", role: "assistant", model: "claude-opus-5-5", content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 5, output_tokens: 0, cache_read_input_tokens: 300, cache_creation_input_tokens: 40 } },
       });
       send("content_block_start", { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } });
       send("content_block_delta", { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "hi" } });
@@ -91,6 +91,8 @@ describe("ClaudeLLM", () => {
 
     expect(res.content).toEqual([expect.objectContaining({ type: "text", text: "hi" })]);
     expect(res.stop_reason).toBe("end_turn");
+    expect(res.model).toBe("claude-opus-5-5");
+    expect(res.usage).toEqual({ input_tokens: 345, output_tokens: 1, cache_read_input_tokens: 300, cache_creation_input_tokens: 40 });
     expect(api.headers).toHaveLength(1);
     expect(api.headers[0]!.authorization).toBe("Bearer tok-from-ant-login");
     expect(api.headers[0]!["anthropic-workspace-id"]).toBe("wrkspc_test");

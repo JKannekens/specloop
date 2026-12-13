@@ -1,0 +1,62 @@
+[
+  {
+    "id": "01-slugify",
+    "tier": "easy"
+  },
+  {
+    "id": "02-roman-numerals",
+    "tier": "easy"
+  },
+  {
+    "id": "03-durations",
+    "tier": "easy"
+  },
+  {
+    "id": "04-isbn",
+    "tier": "easy"
+  },
+  {
+    "id": "05-word-wrap",
+    "tier": "easy"
+  },
+  {
+    "id": "06-csv",
+    "tier": "medium"
+  },
+  {
+    "id": "07-lru-cache",
+    "tier": "medium"
+  },
+  {
+    "id": "08-split-money",
+    "tier": "medium"
+  },
+  {
+    "id": "09-rate-limiter",
+    "tier": "medium"
+  },
+  {
+    "id": "10-free-slots",
+    "tier": "medium"
+  },
+  {
+    "id": "11-expressions",
+    "tier": "hard"
+  },
+  {
+    "id": "12-cron",
+    "tier": "hard"
+  },
+  {
+    "id": "13-json-patch",
+    "tier": "hard"
+  },
+  {
+    "id": "14-build-order",
+    "tier": "hard"
+  },
+  {
+    "id": "15-semver",
+    "tier": "hard"
+  }
+]
