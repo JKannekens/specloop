@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import Anthropic from "@anthropic-ai/sdk";
 import { loadConfigWithSource } from "@anthropic-ai/sdk/core/credentials";
 
@@ -70,6 +71,30 @@ export const CLAUDE_DEFAULTS: ClaudeOptions = {
   effort: "high",
 };
 
+/**
+ * One Anthropic client per credential setup, shared by every ClaudeLLM in this process. The SDK
+ * coalesces concurrent token refreshes only within one client. Separate clients holding an expired
+ * `ant auth login` token would each send the same refresh token, and since the token endpoint
+ * rotates it on use, all but the first refresh fail with invalid_grant.
+ */
+const clients = new Map<string, Anthropic>();
+
+function sharedClient(apiKey?: string, profile?: string): Anthropic {
+  // Everything the SDK reads to pick credentials and endpoints: explicit options plus the environment.
+  const env = Object.entries(process.env)
+    .filter(([k]) => k.startsWith("ANTHROPIC_") || k === "HOME" || k === "XDG_CONFIG_HOME")
+    .sort(([a], [b]) => (a < b ? -1 : 1));
+  const key = createHash("sha256").update(JSON.stringify({ apiKey, profile, env })).digest("hex");
+  let client = clients.get(key);
+  if (!client) {
+    // Pass nothing by default: the SDK then tries ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN and
+    // finally the `ant auth login` profile, refreshing that login's token as needed.
+    client = new Anthropic({ maxRetries: 4, ...(apiKey ? { apiKey } : {}), ...(profile ? { profile } : {}) });
+    clients.set(key, client);
+  }
+  return client;
+}
+
 /** Claude via the Anthropic SDK, with adaptive thinking. Retries on 429/5xx are handled by the SDK. */
 export class ClaudeLLM implements LLM {
   readonly model: string;
@@ -79,13 +104,7 @@ export class ClaudeLLM implements LLM {
   constructor(opts: Partial<ClaudeOptions> = {}) {
     this.opts = { ...CLAUDE_DEFAULTS, ...opts };
     this.model = this.opts.model;
-    // Pass nothing by default: the SDK then tries ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN and
-    // finally the `ant auth login` profile, refreshing that login's token as needed.
-    this.client = new Anthropic({
-      maxRetries: 4,
-      ...(this.opts.apiKey ? { apiKey: this.opts.apiKey } : {}),
-      ...(this.opts.profile ? { profile: this.opts.profile } : {}),
-    });
+    this.client = sharedClient(this.opts.apiKey, this.opts.profile);
   }
 
   async complete(req: LLMRequest): Promise<LLMResponse> {
