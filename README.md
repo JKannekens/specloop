@@ -50,6 +50,10 @@ test source.
 - `runAgent`: the tool-use loop, with a token budget shared across all agents in a run.
 - `runFeature`: the orchestrator above. It emits typed events (`agent-start`, `tool`, `verify`,
   `vacuous-tests`, …) that the dashboard will use for live progress and replay.
+- `Toolchain`: everything a run assumes about the project's language and test runner: seed files,
+  test file names, the builder's checks, the verify command and report parser, and the
+  language-specific prompt lines. `typescriptVitest` is the default and currently the only one;
+  pass another as `runFeature({ toolchain })`. Its dependencies must already be in the sandbox.
 - `ScriptedLLM`: a fake model that replays scripted turns, so the whole loop is tested with real
   vitest runs and no API key.
 
