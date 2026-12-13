@@ -1,13 +1,14 @@
 import Fastify, { type FastifyInstance } from "fastify";
 import { z } from "zod";
 import type { FeatureRepo } from "./features.js";
+import { constitutionPath, type ProjectRepo } from "./projects.js";
 import { RunRequestError, type RunManager } from "./runner.js";
 import { FINAL_STATES, type RunMeta, type RunStore, type StoredEvent } from "./store.js";
 
 export interface AppDeps {
   store: RunStore;
   runs: RunManager;
-  features: FeatureRepo;
+  projects: ProjectRepo;
   /** Browser origin allowed to call the API, e.g. the Vite dev server. */
   webOrigin?: string;
   heartbeatMs?: number;
@@ -15,14 +16,32 @@ export interface AppDeps {
 }
 
 const StartRun = z.object({
+  project: z.string().min(1).max(100),
   feature: z.string().min(1).max(100),
   mode: z.enum(["demo", "claude"]).default("demo"),
 });
 
 const AfterQuery = z.object({ after: z.coerce.number().int().min(0).default(0) });
+const RunsQuery = z.object({ project: z.string().min(1).max(100).optional() });
+
+const PROJECT_NOT_FOUND = { error: "Project not found" };
+
+function featureSummaries(features: FeatureRepo) {
+  return features.ids().map((id) => {
+    const f = features.get(id)!;
+    return {
+      id,
+      title: f.spec.title,
+      stories: f.spec.stories.length,
+      clauses: f.spec.clauses.length,
+      tasks: f.tasks?.tasks.length ?? 0,
+      blocked: f.issues.some((i) => i.level === "error"),
+    };
+  });
+}
 
 export function buildApp(deps: AppDeps): FastifyInstance {
-  const { store, runs, features } = deps;
+  const { store, runs, projects } = deps;
   const app = Fastify({ logger: deps.logger ?? false });
   const heartbeatMs = deps.heartbeatMs ?? 15_000;
 
@@ -42,22 +61,40 @@ export function buildApp(deps: AppDeps): FastifyInstance {
 
   app.get("/health", async () => ({ ok: true }));
 
-  app.get("/features", async () =>
-    features.ids().map((id) => {
-      const f = features.get(id)!;
-      return {
-        id,
-        title: f.spec.title,
-        stories: f.spec.stories.length,
-        clauses: f.spec.clauses.length,
-        tasks: f.tasks?.tasks.length ?? 0,
-        blocked: f.issues.some((i) => i.level === "error"),
-      };
-    }),
+  // A project's root is a path on the server, so it never goes out in a response.
+  app.get("/projects", async () =>
+    projects.list().map((p) => ({
+      id: p.id,
+      name: p.name,
+      toolchain: p.settings.toolchain,
+      features: p.features.ids().length,
+      lastRun: store.list(p.id)[0] ?? null,
+    })),
   );
 
-  app.get<{ Params: { id: string } }>("/features/:id", async (req, reply) => {
-    const f = features.get(req.params.id);
+  app.get<{ Params: { project: string } }>("/projects/:project", async (req, reply) => {
+    const p = projects.get(req.params.project);
+    if (!p) return reply.code(404).send(PROJECT_NOT_FOUND);
+    return {
+      id: p.id,
+      name: p.name,
+      specsDir: p.specsDir,
+      settings: p.settings,
+      constitution: constitutionPath(p),
+      features: p.features.ids().length,
+    };
+  });
+
+  app.get<{ Params: { project: string } }>("/projects/:project/features", async (req, reply) => {
+    const p = projects.get(req.params.project);
+    if (!p) return reply.code(404).send(PROJECT_NOT_FOUND);
+    return featureSummaries(p.features);
+  });
+
+  app.get<{ Params: { project: string; id: string } }>("/projects/:project/features/:id", async (req, reply) => {
+    const p = projects.get(req.params.project);
+    if (!p) return reply.code(404).send(PROJECT_NOT_FOUND);
+    const f = p.features.get(req.params.id);
     if (!f) return reply.code(404).send({ error: "Feature not found" });
     const { dir: _dir, ...rest } = f;
     return rest;
@@ -67,7 +104,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     const body = StartRun.safeParse(req.body ?? {});
     if (!body.success) return reply.code(400).send({ error: "Invalid request", details: body.error.issues });
     try {
-      const meta = await runs.start(body.data.feature, body.data.mode);
+      const meta = await runs.start(body.data.project, body.data.feature, body.data.mode);
       return reply.code(202).header("Location", `/runs/${meta.id}`).send(meta);
     } catch (e) {
       if (e instanceof RunRequestError) return reply.code(400).send({ error: e.message });
@@ -75,7 +112,11 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     }
   });
 
-  app.get("/runs", async () => store.list());
+  app.get("/runs", async (req, reply) => {
+    const q = RunsQuery.safeParse(req.query);
+    if (!q.success) return reply.code(400).send({ error: "Invalid ?project" });
+    return store.list(q.data.project);
+  });
 
   app.get<{ Params: { id: string } }>("/runs/:id", async (req, reply) => {
     const m = store.get(req.params.id);

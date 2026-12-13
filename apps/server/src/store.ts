@@ -2,6 +2,7 @@ import { EventEmitter } from "node:events";
 import { appendFile, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { RunEvent, RunStatus } from "@specloop/agents";
+import { DEFAULT_PROJECT_ID } from "./projects.js";
 
 export type RunMode = "demo" | "claude";
 export type RunState = "queued" | "running" | "interrupted" | "crashed" | RunStatus;
@@ -12,6 +13,7 @@ export const FINAL_STATES: ReadonlySet<RunState> = new Set([
 
 export interface RunMeta {
   id: string;
+  project: string;
   feature: string;
   mode: RunMode;
   model?: string;
@@ -54,12 +56,19 @@ export class RunStore {
       const raw = await readFile(join(dir, id, "meta.json"), "utf8").catch(() => undefined);
       if (!raw) continue;
       const m = JSON.parse(raw) as RunMeta;
+      let changed = false;
       // A run that was queued or running when the server stopped will never finish.
       if (!FINAL_STATES.has(m.state)) {
         m.state = "interrupted";
         m.endedAt ??= Date.now();
-        await writeFile(join(dir, id, "meta.json"), JSON.stringify(m, null, 2));
+        changed = true;
       }
+      // Runs saved before projects existed all came from the one implicit project.
+      if (!m.project) {
+        m.project = DEFAULT_PROJECT_ID;
+        changed = true;
+      }
+      if (changed) await writeFile(join(dir, id, "meta.json"), JSON.stringify(m, null, 2));
       store.meta.set(id, m);
     }
     return store;
@@ -78,8 +87,11 @@ export class RunStore {
     return this.meta.get(id);
   }
 
-  list(): RunMeta[] {
-    return [...this.meta.values()].sort((a, b) => b.createdAt - a.createdAt);
+  /** Runs newest first: all of them, or one project's. */
+  list(project?: string): RunMeta[] {
+    return [...this.meta.values()]
+      .filter((m) => project === undefined || m.project === project)
+      .sort((a, b) => b.createdAt - a.createdAt);
   }
 
   async update(id: string, patch: Partial<RunMeta>): Promise<RunMeta> {

@@ -91,3 +91,8 @@ export const typescriptVitest: Toolchain = {
     readyWhen: "typechecks",
   },
 };
+
+/** Every toolchain a project can choose, by name. */
+export const toolchains: Readonly<Record<string, Toolchain>> = {
+  [typescriptVitest.name]: typescriptVitest,
+};

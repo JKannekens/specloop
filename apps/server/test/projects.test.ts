@@ -1,0 +1,76 @@
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { loadProjects, PACKAGE_DEFAULTS, ProjectConfigError, type LoadOptions } from "../src/projects.js";
+
+const repo = join(__dirname, "../../..");
+
+let dir: string;
+let opts: LoadOptions;
+
+beforeEach(async () => {
+  dir = await mkdtemp(join(tmpdir(), "specloop-projects-"));
+  await mkdir(join(dir, "shop", "specs"), { recursive: true });
+  opts = { file: join(dir, "projects.json"), fallbackFeaturesDir: join(repo, "examples"), baseDir: dir, defaults: PACKAGE_DEFAULTS };
+});
+afterEach(() => rm(dir, { recursive: true, force: true }));
+
+const write = (projects: unknown) => writeFile(opts.file, JSON.stringify({ projects }));
+
+describe("loadProjects", () => {
+  it("without a projects file, serves SPECLOOP_FEATURES_DIR as the examples project", () => {
+    const [p, ...rest] = loadProjects(opts);
+    expect(rest).toEqual([]);
+    expect(p).toMatchObject({ id: "examples", root: join(repo, "examples"), specsDir: ".", settings: PACKAGE_DEFAULTS });
+    expect(p!.features.ids()).toEqual(["002-slugify"]);
+  });
+
+  it("resolves relative roots against the base folder and fills in defaults", async () => {
+    await write([{ id: "shop", root: "shop", settings: { maxIterations: 6, effort: "xhigh" } }]);
+    const [p] = loadProjects({ ...opts, defaults: { ...PACKAGE_DEFAULTS, tokenBudget: 500_000 } });
+    expect(p).toMatchObject({ id: "shop", name: "shop", root: join(dir, "shop"), specsDir: "specs" });
+    expect(p!.settings).toEqual({ ...PACKAGE_DEFAULTS, tokenBudget: 500_000, maxIterations: 6, effort: "xhigh" });
+  });
+
+  it("serves the eval cases as a project with no extra code", async () => {
+    await write([{ id: "evals", root: "evals", specsDir: "cases" }]);
+    const [p] = loadProjects({ ...opts, baseDir: repo });
+    expect(p!.features.ids()).toContain("01-slugify");
+    // Only spec.md, plan.md and tasks.md are read, never the hidden reference/ folder.
+    expect(JSON.stringify(p!.features.get("01-slugify"))).not.toContain("reference/");
+  });
+
+  it.each<[string, unknown, RegExp]>([
+    ["a specsDir outside root", [{ id: "shop", root: "shop", specsDir: "../.." }], /specsDir must stay inside root/],
+    ["an absolute specsDir", [{ id: "shop", root: "shop", specsDir: "/etc" }], /specsDir must stay inside root/],
+    ["a missing root", [{ id: "shop", root: "nowhere" }], /root is not a folder/],
+    ["a duplicate id", [{ id: "shop", root: "shop" }, { id: "shop", root: "shop" }], /projects\.1 \(shop\): duplicate id/],
+    ["an id that isn't URL-safe", [{ id: "../shop", root: "shop" }], /projects\.0\.id: must start with a letter or digit/],
+    ["an unknown toolchain", [{ id: "shop", root: "shop", settings: { toolchain: "python-pytest" } }], /unknown toolchain "python-pytest"/],
+    ["a toolchain name that is an object property", [{ id: "shop", root: "shop", settings: { toolchain: "constructor" } }], /unknown toolchain "constructor"/],
+    ["the per-response maxTokens as a setting", [{ id: "shop", root: "shop", settings: { maxTokens: 1000 } }], /Unrecognized key.*maxTokens/],
+    ["an unknown effort", [{ id: "shop", root: "shop", settings: { effort: "extreme" } }], /settings\.effort/],
+    ["a zero iteration count", [{ id: "shop", root: "shop", settings: { maxIterations: 0 } }], /settings\.maxIterations/],
+    ["no projects", [], /projects: Array must contain at least 1/],
+  ])("fails at startup on %s", async (_name, projects, message) => {
+    await write(projects);
+    expect(() => loadProjects(opts)).toThrow(ProjectConfigError);
+    expect(() => loadProjects(opts)).toThrow(message);
+  });
+
+  it("fails at startup on a specsDir that leaves root through a symlink", async () => {
+    await symlink(tmpdir(), join(dir, "shop", "escape"));
+    await write([{ id: "shop", root: "shop", specsDir: "escape" }]);
+    expect(() => loadProjects(opts)).toThrow(/specsDir must stay inside root/);
+  });
+
+  it("fails at startup on a projects file that isn't JSON", async () => {
+    await writeFile(opts.file, "{ projects: ");
+    expect(() => loadProjects(opts)).toThrow(ProjectConfigError);
+  });
+
+  it("fails at startup when there is no projects file and SPECLOOP_FEATURES_DIR is missing", () => {
+    expect(() => loadProjects({ ...opts, fallbackFeaturesDir: join(dir, "nowhere") })).toThrow(/SPECLOOP_FEATURES_DIR: root is not a folder/);
+  });
+});

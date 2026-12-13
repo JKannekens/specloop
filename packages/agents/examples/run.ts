@@ -71,13 +71,14 @@ const log = (e: RunEvent) => {
   }
 };
 
+const iterations = flag("iterations")?.split("=")[1];
 const result = await runFeature({
   llm,
   executor,
   spec,
   plan,
   ...(tasks ? { tasks } : {}),
-  maxIterations: Number(flag("iterations")?.split("=")[1] ?? 4),
+  ...(iterations ? { maxIterations: Number(iterations) } : {}),
   keepWorkspaces: Boolean(flag("keep")),
   onEvent: log,
 });

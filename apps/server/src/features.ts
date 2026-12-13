@@ -2,7 +2,7 @@ import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { parseSpec, parseTasks, validate, type Issue, type ParsedSpec, type ParsedTasks } from "@specloop/core";
 
-const SAFE_ID = /^[A-Za-z0-9][\w.-]*$/;
+export const SAFE_ID = /^[A-Za-z0-9][\w.-]*$/;
 
 export interface Feature {
   id: string;

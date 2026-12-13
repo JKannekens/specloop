@@ -1,7 +1,17 @@
 import { randomUUID } from "node:crypto";
-import { ClaudeLLM, claudeCredentialSource, NO_CREDENTIALS_MESSAGE, runFeature, slugifyDemo, type LLM, type RunEvent } from "@specloop/agents";
+import {
+  ClaudeLLM,
+  claudeCredentialSource,
+  NO_CREDENTIALS_MESSAGE,
+  runFeature,
+  slugifyDemo,
+  toolchains,
+  type LLM,
+  type RunEvent,
+} from "@specloop/agents";
 import { DockerExecutor, LocalExecutor, type Executor } from "@specloop/sandbox";
-import type { Feature, FeatureRepo } from "./features.js";
+import type { Feature } from "./features.js";
+import { DEFAULT_PROJECT_ID, type Project, type ProjectRepo } from "./projects.js";
 import type { RunMeta, RunMode, RunStore } from "./store.js";
 
 export class RunRequestError extends Error {}
@@ -13,40 +23,50 @@ export interface RunnerConfig {
   sandbox: "docker" | "local";
   /** Milliseconds per scripted model call in demo mode, so the stream looks like a real run. */
   demoDelayMs: number;
-  maxIterations: number;
-  maxTokens: number;
   /** Override model creation (tests). */
-  makeLLM?: (mode: RunMode, feature: Feature) => LLM;
+  makeLLM?: (mode: RunMode, project: Project, feature: Feature) => LLM;
 }
 
-const DEMO_FEATURE = "002-slugify";
+/** The one feature demo mode has a scripted run for. */
+const DEMO = { project: DEFAULT_PROJECT_ID, feature: "002-slugify" };
+
+interface QueuedRun {
+  meta: RunMeta;
+  project: Project;
+  feature: Feature;
+  llm: LLM;
+}
 
 /**
  * Starts runs and executes them one at a time (agents are expensive and Docker-heavy).
  * Every event goes to the store first, so live viewers and replays see the same stream.
  */
 export class RunManager {
-  private queue: { meta: RunMeta; feature: Feature; llm: LLM }[] = [];
+  private queue: QueuedRun[] = [];
   private active: Promise<void> | undefined;
 
   constructor(
     private readonly store: RunStore,
-    private readonly features: FeatureRepo,
+    private readonly projects: ProjectRepo,
     private readonly config: RunnerConfig,
   ) {}
 
-  async start(featureId: string, mode: RunMode): Promise<RunMeta> {
-    const feature = this.features.get(featureId);
-    if (!feature) throw new RunRequestError(`Unknown feature: ${featureId}`);
-    if (mode === "demo" && featureId !== DEMO_FEATURE && !this.config.makeLLM) {
-      throw new RunRequestError(`Demo mode replays a scripted run of ${DEMO_FEATURE} only`);
+  async start(projectId: string, featureId: string, mode: RunMode): Promise<RunMeta> {
+    const project = this.projects.get(projectId);
+    if (!project) throw new RunRequestError(`Unknown project: ${projectId}`);
+    const feature = project.features.get(featureId);
+    if (!feature) throw new RunRequestError(`Unknown feature in ${projectId}: ${featureId}`);
+    const isDemo = projectId === DEMO.project && featureId === DEMO.feature;
+    if (mode === "demo" && !isDemo && !this.config.makeLLM) {
+      throw new RunRequestError(`Demo mode replays a scripted run of ${DEMO.feature} in project ${DEMO.project} only`);
     }
     if (mode === "claude" && !this.config.makeLLM && !(await claudeCredentialSource())) {
       throw new RunRequestError(`Claude mode: ${NO_CREDENTIALS_MESSAGE}`);
     }
-    const llm = this.llmFor(mode, feature);
+    const llm = this.llmFor(mode, project, feature);
     const meta = await this.store.create({
       id: randomUUID(),
+      project: projectId,
       feature: featureId,
       mode,
       model: llm.model,
@@ -54,7 +74,7 @@ export class RunManager {
       createdAt: Date.now(),
     });
     const snapshot = structuredClone(meta); // the queued state, before the run mutates it
-    this.queue.push({ meta, feature, llm });
+    this.queue.push({ meta, project, feature, llm });
     void this.pump();
     return snapshot;
   }
@@ -64,9 +84,10 @@ export class RunManager {
     while (this.active) await this.active;
   }
 
-  private llmFor(mode: RunMode, feature: Feature): LLM {
-    if (this.config.makeLLM) return this.config.makeLLM(mode, feature);
-    return mode === "demo" ? slugifyDemo(this.config.demoDelayMs) : new ClaudeLLM();
+  private llmFor(mode: RunMode, project: Project, feature: Feature): LLM {
+    if (this.config.makeLLM) return this.config.makeLLM(mode, project, feature);
+    if (mode === "demo") return slugifyDemo(this.config.demoDelayMs);
+    return new ClaudeLLM({ model: project.settings.model, effort: project.settings.effort });
   }
 
   private executorFor(mode: RunMode): Executor {
@@ -84,8 +105,9 @@ export class RunManager {
     return this.active;
   }
 
-  private async execute({ meta, feature, llm }: { meta: RunMeta; feature: Feature; llm: LLM }): Promise<void> {
+  private async execute({ meta, project, feature, llm }: QueuedRun): Promise<void> {
     const { id } = meta;
+    const { settings } = project;
     await this.store.update(id, { state: "running", startedAt: Date.now() });
     try {
       const result = await runFeature({
@@ -94,8 +116,9 @@ export class RunManager {
         spec: feature.spec,
         plan: feature.plan,
         ...(feature.tasks ? { tasks: feature.tasks } : {}),
-        maxIterations: this.config.maxIterations,
-        maxTokens: this.config.maxTokens,
+        toolchain: toolchains[settings.toolchain]!, // checked when the projects were loaded
+        maxIterations: settings.maxIterations,
+        maxTokens: settings.tokenBudget,
         onEvent: (e: RunEvent) => void this.store.append(id, e),
       });
       await this.store.flush(id);

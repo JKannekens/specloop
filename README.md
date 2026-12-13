@@ -12,6 +12,7 @@ code an agent writes actually satisfies that spec, clause by clause.
 - [x] **Step 2: test agent + builder agent in a sandbox** (`packages/agents`, `packages/sandbox`)
 - [x] **Step 3 (core): verifier that maps test results to clauses** (`packages/core/src/results.ts`)
 - [x] **Step 4a: dashboard API** with live SSE streaming, run history, replay and a no-cost demo mode (`apps/server`, [docs](apps/server/README.md))
+- [x] **Projects, phase 1**: features and runs grouped by project, with per-project settings ([design](docs/design/projects.md), [config](apps/server/README.md#projects))
 - [ ] Step 4b: dashboard UI (`apps/web`)
 - [x] **Step 5: eval set and published pass rates** (`evals`, [results](evals/RESULTS.md)): 45 of 45 runs on 15 features pass every hidden reference test, at a median $0.19 and 65 s per run
 
@@ -106,7 +107,7 @@ ignoring whitespace. Tests linked to changed clauses are stale.
 
 ```bash
 pnpm install
-pnpm test          # 60 tests across core, sandbox, agents and server
+pnpm test          # 100 tests across core, sandbox, agents and server
 pnpm typecheck
 pnpm --filter @specloop/core parse test/fixtures/url-shortener
 ```
