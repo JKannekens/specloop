@@ -58,6 +58,12 @@ export interface RunResult {
   testsDir?: string;
 }
 
+/** Default budgets for a run. The eval set's published pass rates were measured with these. */
+export const RUN_DEFAULTS = {
+  maxIterations: 4,
+  maxTokens: 3_000_000,
+} as const;
+
 export interface RunOptions {
   llm: LLM;
   executor: Executor;
@@ -68,9 +74,14 @@ export interface RunOptions {
   toolchain?: Toolchain;
   /** Which clause kinds the hidden tests must cover. Default: acceptance scenarios. */
   targetKinds?: ClauseKind[];
+  /** Build → verify rounds before the run fails. Default RUN_DEFAULTS.maxIterations. */
   maxIterations?: number;
   /** How many times the test agent may fix test files that fail to load. Default 1. */
   maxTestRepairs?: number;
+  /**
+   * Token budget for the whole run: input and output, every agent and iteration.
+   * Default RUN_DEFAULTS.maxTokens. Not the cap on one model response (ClaudeOptions.maxTokens).
+   */
   maxTokens?: number;
   keepWorkspaces?: boolean;
   onEvent?: (e: RunEvent) => void;
@@ -129,9 +140,9 @@ async function verify(
 export async function runFeature(opts: RunOptions): Promise<RunResult> {
   const emit = (e: Omit<RunEvent, "at"> & Record<string, unknown>) =>
     opts.onEvent?.({ at: Date.now(), ...e } as RunEvent);
-  const budget = new Budget(opts.maxTokens ?? 3_000_000);
+  const budget = new Budget(opts.maxTokens ?? RUN_DEFAULTS.maxTokens);
   const toolchain = opts.toolchain ?? typescriptVitest;
-  const maxIterations = opts.maxIterations ?? 4;
+  const maxIterations = opts.maxIterations ?? RUN_DEFAULTS.maxIterations;
   const kinds = opts.targetKinds ?? ["acceptance"];
   const tokens = () => ({ input: budget.input, output: budget.output });
 

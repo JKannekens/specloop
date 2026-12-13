@@ -1,11 +1,12 @@
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { cp, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FastifyInstance } from "fastify";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { slugifyDemo, type LLM } from "@specloop/agents";
 import { buildApp } from "../src/app.js";
-import { FeatureRepo } from "../src/features.js";
-import { RunManager } from "../src/runner.js";
+import { loadProjects, PACKAGE_DEFAULTS, ProjectRepo, type Project, type RunSettings } from "../src/projects.js";
+import { RunManager, type RunnerConfig } from "../src/runner.js";
 import { RunStore, type RunMeta, type StoredEvent } from "../src/store.js";
 
 const repo = join(__dirname, "../../..");
@@ -16,18 +17,38 @@ let store: RunStore;
 let runs: RunManager;
 let app: FastifyInstance;
 
-async function setup(delayMs = 0) {
+/**
+ * Two projects: `examples` (this repo's examples/) and `other`, a Spec Kit-style repo in a temp
+ * folder with one feature under specs/ and a constitution.
+ */
+async function setup(delayMs = 0, opts: { examples?: Partial<RunSettings>; makeLLM?: RunnerConfig["makeLLM"] } = {}) {
+  const other = join(dir, "other");
+  await cp(join(examples, "002-slugify"), join(other, "specs", "001-copy"), { recursive: true });
+  await mkdir(join(other, ".specify", "memory"), { recursive: true });
+  await writeFile(join(other, ".specify", "memory", "constitution.md"), "# Constitution\n");
+  const file = join(dir, "projects.json");
+  await writeFile(
+    file,
+    JSON.stringify({
+      projects: [
+        { id: "examples", name: "Examples", root: examples, specsDir: ".", settings: opts.examples ?? {} },
+        { id: "other", name: "Other", root: other },
+      ],
+    }),
+  );
+  const projects = new ProjectRepo(loadProjects({ file, fallbackFeaturesDir: examples, baseDir: repo, defaults: PACKAGE_DEFAULTS }));
   store = await RunStore.open(join(dir, "runs"));
-  const features = new FeatureRepo(examples);
-  runs = new RunManager(store, features, {
+  runs = new RunManager(store, projects, {
     localDepsDir: join(repo, "packages/sandbox"),
     sandbox: "local",
     demoDelayMs: delayMs,
-    maxIterations: 4,
-    maxTokens: 1_000_000,
+    ...(opts.makeLLM ? { makeLLM: opts.makeLLM } : {}),
   });
-  app = buildApp({ store, runs, features, webOrigin: "http://localhost:5173", heartbeatMs: 50 });
+  app = buildApp({ store, runs, projects, webOrigin: "http://localhost:5173", heartbeatMs: 50 });
 }
+
+const demoRun = (project = "examples", feature = "002-slugify") =>
+  app.inject({ method: "POST", url: "/runs", payload: { project, feature, mode: "demo" } });
 
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), "specloop-server-"));
@@ -60,29 +81,71 @@ async function readSse(url: string, headers: Record<string, string> = {}) {
   return { events, heartbeats };
 }
 
+describe("projects", () => {
+  beforeEach(() => setup());
+
+  it("lists projects without their folder paths", async () => {
+    const res = await app.inject("/projects");
+    expect(res.json()).toEqual([
+      { id: "examples", name: "Examples", toolchain: "typescript-vitest", features: 1, lastRun: null },
+      { id: "other", name: "Other", toolchain: "typescript-vitest", features: 1, lastRun: null },
+    ]);
+    expect(res.body).not.toContain(dir);
+    expect(res.body).not.toContain(examples);
+  });
+
+  it("returns a project's settings and its constitution", async () => {
+    const other = await app.inject("/projects/other");
+    expect(other.json()).toEqual({
+      id: "other",
+      name: "Other",
+      specsDir: "specs",
+      settings: PACKAGE_DEFAULTS,
+      constitution: ".specify/memory/constitution.md",
+      features: 1,
+    });
+    expect(other.body).not.toContain(dir);
+    expect((await app.inject("/projects/examples")).json().constitution).toBeNull();
+  });
+
+  it.each(["/projects/nope", "/projects/nope/features", "/projects/nope/features/002-slugify", "/projects/..", "/projects/%2E%2E/features"])(
+    "404s for %s",
+    async (url) => {
+      expect((await app.inject(url)).statusCode).toBe(404);
+    },
+  );
+});
+
 describe("features", () => {
   beforeEach(() => setup());
 
-  it("lists example features with a readiness flag", async () => {
-    const res = await app.inject("/features");
-    expect(res.json()).toContainEqual({ id: "002-slugify", title: "Slugify", stories: 1, clauses: 7, tasks: 2, blocked: false });
+  it("lists a project's features with a readiness flag", async () => {
+    const res = await app.inject("/projects/examples/features");
+    expect(res.json()).toEqual([{ id: "002-slugify", title: "Slugify", stories: 1, clauses: 7, tasks: 2, blocked: false }]);
+    expect((await app.inject("/projects/other/features")).json().map((f: { id: string }) => f.id)).toEqual(["001-copy"]);
   });
 
   it("returns a parsed feature without leaking its folder path", async () => {
-    const body = (await app.inject("/features/002-slugify")).json();
+    const body = (await app.inject("/projects/examples/features/002-slugify")).json();
     expect(body.spec.stories[0].id).toBe("US1");
     expect(body.dir).toBeUndefined();
   });
 
-  it.each(["..", "..%2F..%2Fetc", "nope", ".hidden"])("404s for %j", async (id) => {
-    expect((await app.inject(`/features/${id}`)).statusCode).toBe(404);
+  it.each(["..", "..%2F..%2Fetc", "nope", ".hidden", "..%2Fother%2Fspecs%2F001-copy"])("404s for %j", async (id) => {
+    expect((await app.inject(`/projects/examples/features/${id}`)).statusCode).toBe(404);
+  });
+
+  it("only finds a feature in its own project", async () => {
+    expect((await app.inject("/projects/examples/features/001-copy")).statusCode).toBe(404);
+    expect((await app.inject("/projects/other/features/002-slugify")).statusCode).toBe(404);
+    expect((await demoRun("examples", "001-copy")).json().error).toMatch(/Unknown feature in examples: 001-copy/);
   });
 });
 
 describe("runs", () => {
   it("runs the demo end to end and records every event", async () => {
     await setup();
-    const res = await app.inject({ method: "POST", url: "/runs", payload: { feature: "002-slugify", mode: "demo" } });
+    const res = await demoRun();
     expect(res.statusCode).toBe(202);
     const { id, state } = res.json<RunMeta>();
     expect(state).toBe("queued");
@@ -90,7 +153,12 @@ describe("runs", () => {
 
     await runs.idle();
     const meta = (await app.inject(`/runs/${id}`)).json<RunMeta>();
-    expect(meta).toMatchObject({ state: "passed", model: "scripted", result: { iterations: 2, passed: 3, total: 3, vacuous: ["US1-AS3"] } });
+    expect(meta).toMatchObject({
+      project: "examples",
+      state: "passed",
+      model: "scripted",
+      result: { iterations: 2, passed: 3, total: 3, vacuous: ["US1-AS3"] },
+    });
 
     const events = (await app.inject(`/runs/${id}/events`)).json<StoredEvent[]>();
     expect(events.map((e) => e.seq)).toEqual(events.map((_, i) => i + 1));
@@ -102,22 +170,26 @@ describe("runs", () => {
     const after = (await app.inject(`/runs/${id}/events?after=${events.length - 2}`)).json<StoredEvent[]>();
     expect(after.map((e) => e.seq)).toEqual([events.length - 1, events.length]);
     expect((await app.inject("/runs")).json<RunMeta[]>()[0]!.id).toBe(id);
+    expect((await app.inject("/projects")).json()[0].lastRun).toMatchObject({ id, state: "passed" });
   });
 
   it("validates requests", async () => {
     await setup();
     const post = (payload: unknown) => app.inject({ method: "POST", url: "/runs", payload: payload as object });
     expect((await post({})).statusCode).toBe(400);
-    expect((await post({ feature: "002-slugify", mode: "rm -rf" })).statusCode).toBe(400);
-    expect((await post({ feature: "../../etc" })).json().error).toMatch(/Unknown feature/);
-    expect((await post({ feature: "002-slugify", mode: "claude" })).json().error).toMatch(/ant auth login/);
+    expect((await post({ feature: "002-slugify" })).statusCode).toBe(400);
+    expect((await post({ project: "examples", feature: "002-slugify", mode: "rm -rf" })).statusCode).toBe(400);
+    expect((await post({ project: "nope", feature: "002-slugify" })).json().error).toMatch(/Unknown project: nope/);
+    expect((await post({ project: "examples", feature: "../../etc" })).json().error).toMatch(/Unknown feature/);
+    expect((await post({ project: "other", feature: "001-copy" })).json().error).toMatch(/Demo mode replays a scripted run of 002-slugify/);
+    expect((await post({ project: "examples", feature: "002-slugify", mode: "claude" })).json().error).toMatch(/ant auth login/);
     expect((await app.inject("/runs/nope")).statusCode).toBe(404);
     expect((await app.inject("/runs/nope/events")).statusCode).toBe(404);
   });
 
   it("queues runs and executes them one at a time", async () => {
     await setup(20);
-    const start = () => app.inject({ method: "POST", url: "/runs", payload: { feature: "002-slugify" } }).then((r) => r.json<RunMeta>().id);
+    const start = () => demoRun().then((r) => r.json<RunMeta>().id);
     const a = await start();
     const b = await start();
     await new Promise((r) => setTimeout(r, 30));
@@ -125,6 +197,39 @@ describe("runs", () => {
     expect(store.get(b)!.state).toBe("queued");
     await runs.idle();
     expect(store.get(b)!.startedAt!).toBeGreaterThanOrEqual(store.get(a)!.endedAt!);
+  });
+
+  it("filters runs by project", async () => {
+    await setup();
+    const { id } = (await demoRun()).json<RunMeta>();
+    await runs.idle();
+    await store.create({ id: "elsewhere", project: "other", feature: "001-copy", mode: "demo", state: "passed", createdAt: 0 });
+    const ids = async (url: string) => (await app.inject(url)).json<RunMeta[]>().map((m) => m.id);
+    expect(await ids("/runs?project=examples")).toEqual([id]);
+    expect(await ids("/runs?project=other")).toEqual(["elsewhere"]);
+    expect(await ids("/runs?project=nope")).toEqual([]);
+    expect(await ids("/runs")).toEqual([id, "elsewhere"]);
+  });
+
+  it("runs with the project's settings", async () => {
+    const seen: Project[] = [];
+    const makeLLM = (_mode: unknown, project: Project): LLM => {
+      seen.push(project);
+      return slugifyDemo(0);
+    };
+    // The scripted demo needs two iterations to pass, so one iteration fails it.
+    await setup(0, { examples: { maxIterations: 1, model: "claude-sonnet-5-5", effort: "low" }, makeLLM });
+    const { id } = (await demoRun()).json<RunMeta>();
+    await runs.idle();
+    expect(store.get(id)).toMatchObject({ state: "failed", result: { iterations: 1 } });
+    expect(seen[0]!.settings).toEqual({ ...PACKAGE_DEFAULTS, maxIterations: 1, model: "claude-sonnet-5-5", effort: "low" });
+    await app.close();
+
+    // Every scripted model call reports 1,200 tokens.
+    await setup(0, { examples: { tokenBudget: 1000 } });
+    const second = (await demoRun()).json<RunMeta>();
+    await runs.idle();
+    expect(store.get(second.id)!.state).toBe("budget-exceeded");
   });
 
   it("allows the dashboard origin via CORS", async () => {
@@ -141,7 +246,7 @@ describe("SSE", () => {
   it("streams a live run to the end, then replays it from Last-Event-ID", async () => {
     await setup(60);
     const base = await app.listen({ port: 0, host: "127.0.0.1" });
-    const { id } = (await app.inject({ method: "POST", url: "/runs", payload: { feature: "002-slugify" } })).json<RunMeta>();
+    const { id } = (await demoRun()).json<RunMeta>();
 
     const live = await readSse(`${base}/runs/${id}/events`, { Origin: "http://localhost:5173" });
     const runEvents = live.events.filter((e) => e.event === "run-event");
@@ -168,5 +273,15 @@ describe("RunStore", () => {
     const s = await RunStore.open(runsDir);
     expect(s.get("r1")!.state).toBe("interrupted");
     expect((await RunStore.open(runsDir)).get("r1")!.state).toBe("interrupted");
+  });
+
+  it("puts runs saved before projects existed in the default project", async () => {
+    const runsDir = join(dir, "runs");
+    await mkdir(join(runsDir, "r1"), { recursive: true });
+    await writeFile(join(runsDir, "r1", "meta.json"), JSON.stringify({ id: "r1", feature: "002-slugify", mode: "demo", state: "passed", createdAt: 1, eventCount: 0 }));
+    const s = await RunStore.open(runsDir);
+    expect(s.get("r1")!.project).toBe("examples");
+    expect(s.list("examples").map((m) => m.id)).toEqual(["r1"]);
+    expect(JSON.parse(await readFile(join(runsDir, "r1", "meta.json"), "utf8")).project).toBe("examples");
   });
 });
