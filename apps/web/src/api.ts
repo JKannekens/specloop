@@ -1,0 +1,144 @@
+import type { FileStage, RunEvent, RunStatus } from "@specloop/agents";
+import type { Issue, ParsedSpec, ParsedTasks } from "@specloop/core";
+
+/**
+ * Response shapes of the specloop server (apps/server). Types from @specloop/agents and
+ * @specloop/core are imported as types only, so none of their code ends up in the bundle.
+ * Keep RunMeta and RunState in step with apps/server/src/store.ts.
+ */
+
+export const API = (import.meta.env.VITE_SPECLOOP_API ?? "http://127.0.0.1:4317").replace(/\/+$/, "");
+
+export type RunMode = "demo" | "claude";
+export type RunState = "queued" | "running" | "interrupted" | "crashed" | RunStatus;
+
+export const FINAL_STATES: ReadonlySet<RunState> = new Set<RunState>([
+  "interrupted", "crashed", "passed", "failed", "blocked", "tests-incomplete", "budget-exceeded", "agent-stopped", "stopped",
+]);
+
+export const isFinal = (state: RunState) => FINAL_STATES.has(state);
+
+export interface RunMeta {
+  id: string;
+  project: string;
+  feature: string;
+  mode: RunMode;
+  model?: string;
+  state: RunState;
+  createdAt: number;
+  limits?: { iterations: number; tokens: number };
+  startedAt?: number;
+  endedAt?: number;
+  result?: {
+    iterations: number;
+    passed: number;
+    total: number;
+    vacuous: string[];
+    tokens: { input: number; output: number };
+  };
+  error?: string;
+  eventCount: number;
+}
+
+export type StoredEvent = RunEvent & { seq: number };
+
+export interface RunSettings {
+  toolchain: string;
+  model: string;
+  effort: string;
+  maxIterations: number;
+  tokenBudget: number;
+}
+
+export interface ProjectSummary {
+  id: string;
+  name: string;
+  toolchain: string;
+  features: number;
+  lastRun: RunMeta | null;
+}
+
+export interface ProjectDetail {
+  id: string;
+  name: string;
+  specsDir: string;
+  settings: RunSettings;
+  constitution: string | null;
+  features: number;
+}
+
+export interface FeatureSummary {
+  id: string;
+  title: string;
+  stories: number;
+  clauses: number;
+  tasks: number;
+  blocked: boolean;
+}
+
+export interface Feature {
+  id: string;
+  spec: ParsedSpec;
+  plan: string;
+  tasks?: ParsedTasks;
+  issues: Issue[];
+}
+
+export interface SnapshotInfo {
+  stage: FileStage;
+  iteration: number;
+  files: string[];
+}
+
+/** The server answered with an error status. `message` is the server's own explanation. */
+export class ApiError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
+}
+
+/** The server couldn't be reached at all. */
+export class OfflineError extends Error {
+  constructor() {
+    super(`Can't reach the specloop server at ${API.replace(/^https?:\/\//, "")}`);
+  }
+}
+
+const enc = encodeURIComponent;
+
+async function call(path: string, init?: RequestInit): Promise<Response> {
+  let res: Response;
+  try {
+    res = await fetch(API + path, init);
+  } catch {
+    throw new OfflineError();
+  }
+  if (!res.ok) {
+    const body = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new ApiError(body.error ?? `The server answered ${res.status}`, res.status);
+  }
+  return res;
+}
+
+const json = async <T>(path: string, init?: RequestInit): Promise<T> => (await call(path, init)).json() as Promise<T>;
+
+export const api = {
+  projects: () => json<ProjectSummary[]>("/projects"),
+  project: (id: string) => json<ProjectDetail>(`/projects/${enc(id)}`),
+  features: (project: string) => json<FeatureSummary[]>(`/projects/${enc(project)}/features`),
+  feature: (project: string, id: string) => json<Feature>(`/projects/${enc(project)}/features/${enc(id)}`),
+  runs: (project?: string) => json<RunMeta[]>(project ? `/runs?project=${enc(project)}` : "/runs"),
+  run: (id: string) => json<RunMeta>(`/runs/${enc(id)}`),
+  events: (id: string) => json<StoredEvent[]>(`/runs/${enc(id)}/events`),
+  files: (id: string) => json<SnapshotInfo[]>(`/runs/${enc(id)}/files`),
+  file: async (id: string, stage: FileStage, iteration: number, path: string) =>
+    (await call(`/runs/${enc(id)}/files/${stage}/${iteration}/${path.split("/").map(enc).join("/")}`)).text(),
+  startRun: (project: string, feature: string, mode: RunMode) =>
+    json<RunMeta>("/runs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ project, feature, mode }),
+    }),
+  stopRun: (id: string) => json<RunMeta>(`/runs/${enc(id)}/stop`, { method: "POST" }),
+  eventsUrl: (id: string) => `${API}/runs/${enc(id)}/events`,
+};

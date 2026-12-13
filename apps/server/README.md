@@ -1,7 +1,8 @@
 # @specloop/server
 
-HTTP API for the dashboard. It starts runs, records every event to disk, and streams events
-live over Server-Sent Events. Any finished run can be replayed event by event.
+HTTP API for the dashboard ([`apps/web`](../web/README.md)). It starts runs, records every event
+to disk, and streams events live over Server-Sent Events. Any finished run can be replayed event
+by event.
 
 ```bash
 pnpm -r build

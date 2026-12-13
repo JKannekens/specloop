@@ -13,8 +13,19 @@ code an agent writes actually satisfies that spec, clause by clause.
 - [x] **Step 3 (core): verifier that maps test results to clauses** (`packages/core/src/results.ts`)
 - [x] **Step 4a: dashboard API** with live SSE streaming, run history, replay and a no-cost demo mode (`apps/server`, [docs](apps/server/README.md))
 - [x] **Projects, phase 1**: features and runs grouped by project, with per-project settings ([design](docs/design/projects.md), [config](apps/server/README.md#projects))
-- [ ] Step 4b: dashboard UI (`apps/web`)
+- [x] **Step 4b: dashboard UI**: live runs, replay, code and diffs per build, clause details (`apps/web`, [docs](apps/web/README.md))
 - [x] **Step 5: eval set and published pass rates** (`evals`, [results](evals/RESULTS.md)): 45 of 45 runs on 15 features pass every hidden reference test, at a median $0.19 and 65 s per run
+
+## Try it
+
+```bash
+pnpm install
+pnpm -r build && pnpm --filter @specloop/server start   # the API, on 127.0.0.1:4317
+pnpm --filter @specloop/web dev                         # the dashboard, on localhost:5173
+```
+
+Open http://localhost:5173 and choose **Run the demo**: a scripted run of
+`examples/002-slugify` through the whole loop, with no API key. See [apps/web](apps/web/README.md).
 
 ## How a run works
 
@@ -50,7 +61,7 @@ test source.
   thinking, configurable effort, streaming and prompt caching on the system prompt.
 - `runAgent`: the tool-use loop, with a token budget shared across all agents in a run.
 - `runFeature`: the orchestrator above. It emits typed events (`agent-start`, `tool`, `verify`,
-  `vacuous-tests`, …) that the dashboard will use for live progress and replay.
+  `vacuous-tests`, …) that the dashboard uses for live progress and replay.
 - `Toolchain`: everything a run assumes about the project's language and test runner: seed files,
   test file names, the builder's checks, the verify command and report parser, and the
   language-specific prompt lines. `typescriptVitest` is the default and currently the only one;
@@ -107,7 +118,7 @@ ignoring whitespace. Tests linked to changed clauses are stale.
 
 ```bash
 pnpm install
-pnpm test          # 103 tests across core, sandbox, agents and server
+pnpm test          # 137 tests across core, sandbox, agents, server and web
 pnpm typecheck
 pnpm --filter @specloop/core parse test/fixtures/url-shortener
 ```
