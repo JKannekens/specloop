@@ -1,0 +1,348 @@
+import type { Clause } from "@specloop/core";
+import type { ReactNode } from "react";
+import type { RunMeta } from "../api.js";
+import { clauseSentence, num, plural, shortId, tokenSum } from "../format.js";
+import { Link, setQuery } from "../router.js";
+import { type ClauseRow, latestVerify, type RunView, type TimelineEntry, type Tone } from "../run-model.js";
+
+/** Pieces shared by the live view and replay. */
+
+const toneClass = (t: Tone) => `tone-${t}`;
+
+interface Step {
+  label: string;
+  text: string;
+  tone: Tone | "live" | "dim";
+  now?: boolean;
+}
+
+function lastToolText(tool: { name: string; path?: string } | undefined): string {
+  if (!tool) return "thinking…";
+  if (tool.name === "write_file" && tool.path) return `writing ${tool.path}`;
+  if (tool.name === "read_file" && tool.path) return `reading ${tool.path}`;
+  if (tool.name === "run_check") return "running a check";
+  return tool.path ? `${tool.name} ${tool.path}` : tool.name;
+}
+
+export function pipelineSteps(v: RunView, ended: boolean): Step[] {
+  const steps: Step[] = [];
+  steps.push(
+    v.blocked
+      ? { label: "Validate", text: `⊘ Blocked, ${plural(v.blocked.length, "issue")}`, tone: "bad" }
+      : v.started
+        ? { label: "Validate", text: "✓ Ready", tone: "ok" }
+        : { label: "Validate", text: ended ? "–" : "waiting", tone: "dim" },
+  );
+  if (v.blocked) return steps;
+
+  const t = v.tests.at(-1);
+  const turns = v.tests.reduce((n, r) => n + (r.turns ?? 0), 0);
+  steps.push(
+    v.missing.length
+      ? { label: "Hidden tests", text: `✗ ${v.missing.length} missing`, tone: "bad" }
+      : !t
+        ? { label: "Hidden tests", text: ended ? "–" : "waiting", tone: "dim" }
+        : t.state === "working" && !ended
+          ? { label: "Hidden tests", text: `● ${lastToolText(t.lastTool)}`, tone: "live", now: true }
+          : { label: "Hidden tests", text: `✓ ${plural(t.files?.length ?? 0, "file")}, ${plural(turns, "turn")}`, tone: "ok" },
+  );
+
+  const red = v.red;
+  steps.push(
+    red.state === "done"
+      ? red.vacuous.length
+        ? { label: "Red check", text: `! ${plural(red.vacuous.length, "vacuous test")}`, tone: "warn" }
+        : { label: "Red check", text: "✓ all fail with no code", tone: "ok" }
+      : red.state === "broken"
+        ? { label: "Red check", text: `✗ ${plural(red.clauses.length, "test")} won't load`, tone: "bad" }
+        : red.state === "running" && !ended
+          ? { label: "Red check", text: "● running tests with no code", tone: "live", now: true }
+          : { label: "Red check", text: "–", tone: "dim" },
+  );
+
+  for (const b of v.builds) {
+    const label = `Build #${b.iteration}`;
+    if (b.verify) {
+      const ok = b.verify.allPassed;
+      steps.push({ label, text: `${ok ? "✓" : "✗"} ${b.verify.passed} / ${b.verify.total} passed`, tone: ok ? "ok" : "bad" });
+    } else if (ended) {
+      steps.push({ label, text: b.stop === "refusal" ? "! Claude declined" : "– not verified", tone: b.stop === "refusal" ? "warn" : "dim" });
+    } else if (b.state === "working") {
+      steps.push({ label, text: `● ${lastToolText(b.lastTool)}`, tone: "live", now: true });
+    } else {
+      steps.push({ label, text: "● verifying", tone: "live", now: true });
+    }
+  }
+  if (!v.builds.length && red.state !== "broken" && !v.missing.length && !ended) {
+    steps.push({ label: "Build #1", text: "waiting", tone: "dim" });
+  }
+  return steps;
+}
+
+export function Pipeline({ view, ended }: { view: RunView; ended: boolean }) {
+  return (
+    <section className="panel pipeline" aria-label="Pipeline">
+      {pipelineSteps(view, ended).map((s, i) => (
+        <div key={i} className={s.now ? "now" : undefined}>
+          <div className="step">
+            {i + 1} · {s.label}
+          </div>
+          <div className="state" style={{ color: s.tone === "live" ? "var(--blue-text)" : s.tone === "dim" ? "var(--dim)" : undefined }}>
+            <span className={s.tone === "live" || s.tone === "dim" ? undefined : toneClass(s.tone)}>{s.text}</span>
+          </div>
+        </div>
+      ))}
+    </section>
+  );
+}
+
+function resultCell(r: ClauseRow, iteration: number, pending: boolean): ReactNode {
+  const res = r.byBuild.get(iteration);
+  if (!res) return <span className="dim">{pending ? "pending" : "–"}</span>;
+  if (res.status === "passed") return <span className="tone-ok">✓ passed</span>;
+  if (res.status === "untested") return <span className="tone-warn">no test ran</span>;
+  return <span className="tone-bad">✗ {res.status}</span>;
+}
+
+export function testCell(r: ClauseRow): ReactNode {
+  if (r.missing) return <span className="chip orange">missing</span>;
+  if (r.broken) return <span className="chip orange">won't load</span>;
+  if (r.vacuous) return <span className="chip yellow">vacuous</span>;
+  const n = r.latest?.tests.length;
+  return <span className="mono muted" style={{ fontSize: 12 }}>{n === undefined ? "hidden" : plural(n, "test")}</span>;
+}
+
+/** One row per target clause, one column per build. Clause ids open the clause drawer. */
+export function ClausesTable({ view, clauses, ended, compact }: { view: RunView; clauses: Map<string, Clause>; ended: boolean; compact?: boolean }) {
+  const iterations = view.builds.map((b) => b.iteration);
+  if (!iterations.length) iterations.push(1);
+  const building = !ended;
+  return (
+    <div className="scroll-x">
+      <table className="t">
+        <thead>
+          <tr>
+            <th scope="col" style={{ width: compact ? "28%" : "12%" }}>Clause</th>
+            {!compact && <th scope="col">Given / When / Then</th>}
+            {iterations.map((i) => (
+              <th key={i} scope="col" className="nowrap" style={{ width: "12%" }}>
+                Build #{i}
+              </th>
+            ))}
+            <th scope="col" style={{ width: "12%" }}>Test</th>
+          </tr>
+        </thead>
+        <tbody>
+          {view.clauses.map((r) => {
+            const c = clauses.get(r.id);
+            return (
+              <tr key={r.id}>
+                <th scope="row" className="mono">
+                  <button type="button" className="link-btn mono" onClick={() => setQuery("clause", r.id)}>
+                    {r.id}
+                  </button>
+                </th>
+                {!compact && (
+                  <td className="spec-text" style={{ color: "var(--text-2)" }}>
+                    {c ? clauseSentence(c) : <span className="dim">not in the current spec</span>}
+                  </td>
+                )}
+                {iterations.map((i) => (
+                  <td key={i} className="nowrap">
+                    {resultCell(r, i, building)}
+                  </td>
+                ))}
+                <td>{testCell(r)}</td>
+              </tr>
+            );
+          })}
+          {view.clauses.length === 0 && (
+            <tr>
+              <td colSpan={iterations.length + 3} className="dim">
+                {view.blocked ? "The spec is blocked, so no clauses were targeted." : "Waiting for the run to start."}
+              </td>
+            </tr>
+          )}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+export type TimelineFilter = "all" | "refused" | "verify";
+
+export function TimelineFilters({ entries, filter, onChange }: { entries: TimelineEntry[]; filter: TimelineFilter; onChange: (f: TimelineFilter) => void }) {
+  const count = (k: TimelineFilter) => (k === "all" ? entries.length : entries.filter((e) => e.kind === k).length);
+  const items: [TimelineFilter, string][] = [
+    ["all", "All"],
+    ["refused", "Refused"],
+    ["verify", "Verify"],
+  ];
+  return (
+    <div className="btns" style={{ gap: 6 }}>
+      {items.map(([k, label]) => (
+        <button key={k} type="button" className="seg" aria-pressed={filter === k} onClick={() => onChange(k)}>
+          {label} {count(k)}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+export function TimelineRow({ e, here, dimmed, onClick }: { e: TimelineEntry; here?: boolean; dimmed?: boolean; onClick?: () => void }) {
+  const cls = `ev${here ? " here" : e.tone === "bad" ? " bad" : e.tone === "warn" ? " warn" : ""}`;
+  const body = (
+    <>
+      <span className="seq">{e.seq}</span>
+      <span className="t">{fmtT(e.t)}</span>
+      <span className={`actor actor-${e.actor}`}>{e.actor}</span>
+      <span className={`msg ${toneClass(e.tone)}`}>{e.text}</span>
+    </>
+  );
+  const style = dimmed ? { opacity: 0.35 } : undefined;
+  return onClick ? (
+    <button type="button" className={cls} style={style} onClick={onClick} aria-current={here ? "step" : undefined}>
+      {body}
+    </button>
+  ) : (
+    <div className={cls} style={style}>
+      {body}
+    </div>
+  );
+}
+
+export const fmtT = (ms: number) => {
+  const s = ms / 1000;
+  const m = Math.floor(s / 60);
+  return `${String(m).padStart(2, "0")}:${(s % 60).toFixed(1).padStart(4, "0")}`;
+};
+
+/** What happened, for a run that has ended, with the next thing to do. */
+export function Outcome({ meta, view }: { meta: RunMeta; view: RunView }) {
+  const verify = latestVerify(view);
+  const passed = meta.result?.passed ?? verify?.passed ?? 0;
+  const total = meta.result?.total ?? verify?.total ?? view.targets.length;
+  const builds = meta.result?.iterations ?? view.builds.length;
+  const limit = meta.limits?.iterations ?? view.limits?.iterations;
+  const vacuous = meta.result?.vacuous ?? (view.red.state === "done" ? view.red.vacuous : []);
+  const failing = view.clauses.filter((c) => c.latest && c.latest.status !== "passed").map((c) => c.id);
+  const codeLink = (
+    <Link to={`/runs/${meta.id}/code`} className="btn">
+      View code
+    </Link>
+  );
+
+  let headline: ReactNode;
+  let body: ReactNode = null;
+  let extra: ReactNode = null;
+  let actions: ReactNode = null;
+  switch (meta.state) {
+    case "passed":
+      headline = `All ${total} clauses pass after ${plural(builds, "build")}`;
+      body = vacuous.length
+        ? `${plural(vacuous.length, "vacuous test")} flagged: ${vacuous.join(", ")} ${vacuous.length === 1 ? "passes" : "pass"} with no code. Worth tightening before you trust it.`
+        : "Every hidden test failed before any code existed, so each pass means something.";
+      actions = codeLink;
+      break;
+    case "failed":
+      headline = `${passed} / ${total} clauses after ${builds}${limit ? ` of ${limit}` : ""} builds`;
+      body = `${failing.join(", ") || "Some clauses"} kept failing. The spec may be ambiguous, or the builder needs more attempts.`;
+      actions = (
+        <>
+          {failing[0] && (
+            <button type="button" className="btn" onClick={() => setQuery("clause", failing[0]!)}>
+              Open {failing[0]}
+            </button>
+          )}
+          {codeLink}
+          <Link to="/projects" className="btn">
+            Project settings
+          </Link>
+        </>
+      );
+      break;
+    case "blocked":
+      headline = `The spec isn't ready: ${plural(view.blocked?.length ?? 0, "open issue")}`;
+      extra = (
+        <div className="stack" style={{ fontSize: 13, gap: 6 }}>
+          {(view.blocked ?? []).map((i, n) => (
+            <div key={n}>
+              {i.ref && <span className="mono">{i.ref} </span>}
+              {i.message}
+              {i.source && (
+                <span className="mono dim">
+                  {" "}
+                  · {i.source.file}:{i.source.line}
+                </span>
+              )}
+            </div>
+          ))}
+          <div className="mono dim">no tokens used</div>
+        </div>
+      );
+      actions = (
+        <Link to={`/p/${meta.project}/features/${meta.feature}`} className="btn">
+          Open spec
+        </Link>
+      );
+      break;
+    case "tests-incomplete":
+      headline = "The test agent couldn't write loadable tests";
+      body = view.missing.length
+        ? `No test file for ${view.missing.join(", ")}. The builder never started.`
+        : view.red.state === "broken"
+          ? `${view.red.clauses.join(", ")} still ${view.red.clauses.length === 1 ? "fails" : "fail"} to load after repair. The builder never started.`
+          : "The builder never started.";
+      break;
+    case "budget-exceeded":
+      headline = `Stopped at the ${num(meta.limits?.tokens ?? view.limits?.tokens ?? 0)} token budget`;
+      body = "Results from the last verify are kept. Raise the project's token budget, or lower its effort, in projects.json.";
+      actions = view.builds.length ? codeLink : null;
+      break;
+    case "agent-stopped": {
+      const round = [...view.builds].reverse().find((b) => b.stop === "refusal");
+      headline = `The builder stopped with a refusal${round ? ` in build #${round.iteration}` : ""}`;
+      body = "Claude declined to continue, so no further builds ran. Read its last message in the timeline, then check the spec's wording.";
+      break;
+    }
+    case "stopped": {
+      const b = view.builds.at(-1);
+      headline = `You stopped this run${b ? ` during build #${b.iteration}` : view.tests.length ? " while the tests were being written" : " before it started"}`;
+      body = "Any model call in progress was cancelled. The events and the files saved up to then are kept.";
+      actions = view.builds.some((x) => x.files) ? codeLink : null;
+      break;
+    }
+    case "interrupted":
+      headline = "The server stopped during this run";
+      body = "Events up to the stop are saved and can be replayed. Start a new run to finish.";
+      break;
+    case "crashed":
+      headline = "The server hit an error during this run";
+      extra = meta.error ? <div className="cmd">{meta.error}</div> : null;
+      body = "Events up to the error are saved. Fix the cause on the server, then start a new run.";
+      break;
+    default:
+      return null;
+  }
+  return (
+    <section className="card" aria-label="Outcome">
+      <div className="headline">{headline}</div>
+      {extra}
+      {body && <div className="body">{body}</div>}
+      {actions && <div className="btns">{actions}</div>}
+    </section>
+  );
+}
+
+export function Crumbs({ meta, extra }: { meta: RunMeta; extra?: string }) {
+  return (
+    <div className="crumbs">
+      <Link to="/projects">{meta.project}</Link> / <Link to={`/p/${meta.project}/runs`}>runs</Link> / {shortId(meta.id)} ·{" "}
+      <Link to={`/p/${meta.project}/features/${meta.feature}`}>{meta.feature}</Link>
+      {extra ? ` · ${extra}` : ""}
+    </div>
+  );
+}
+
+export const tokensText = (t: { input: number; output: number }) => `${num(t.input)} in · ${num(t.output)} out`;
+export { tokenSum };

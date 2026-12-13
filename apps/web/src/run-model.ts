@@ -1,0 +1,255 @@
+import type { AgentName, AgentStop } from "@specloop/agents";
+import type { ClauseResult, Issue, VerificationSummary } from "@specloop/core";
+import type { StoredEvent } from "./api.js";
+import { num, plural, tokenSum } from "./format.js";
+
+/**
+ * Everything the run screens show, worked out from a run's events alone. The same function
+ * drives the live view (events so far) and replay (events up to the scrub position).
+ */
+
+export type Tone = "" | "bad" | "warn" | "ok";
+export type Actor = AgentName | "system";
+
+export interface TimelineEntry {
+  seq: number;
+  /** Milliseconds since the run's first event. */
+  t: number;
+  actor: Actor;
+  text: string;
+  tone: Tone;
+  /** For the timeline filters. */
+  kind: "refused" | "verify" | "other";
+}
+
+export interface AgentRound {
+  iteration: number;
+  /** "working" until agent-end, then "done". */
+  state: "working" | "done";
+  turns?: number;
+  stop?: AgentStop;
+  summary?: string;
+  /** The last tool call, for "writing src/index.ts". */
+  lastTool?: { name: string; path?: string };
+  files?: string[];
+}
+
+export interface BuildRound extends AgentRound {
+  checks: { check: string; passed: boolean }[];
+  verify?: VerificationSummary;
+  /** The verify event's seq, to jump to it in replay. */
+  verifySeq?: number;
+}
+
+export type RedCheck =
+  | { state: "pending" | "running" }
+  | { state: "done"; vacuous: string[] }
+  | { state: "broken"; clauses: string[] };
+
+export interface ClauseRow {
+  id: string;
+  /** Result per build iteration. */
+  byBuild: Map<number, ClauseResult>;
+  latest?: ClauseResult;
+  vacuous: boolean;
+  missing: boolean;
+  broken: boolean;
+}
+
+export interface RunView {
+  started: boolean;
+  firstAt?: number;
+  lastAt?: number;
+  targets: string[];
+  model?: string;
+  sandbox?: string;
+  limits?: { iterations: number; tokens: number };
+  blocked?: Issue[];
+  /** Test agent rounds: the first attempt, then repairs. */
+  tests: AgentRound[];
+  missing: string[];
+  red: RedCheck;
+  builds: BuildRound[];
+  /** The agent working right now, if any. */
+  active?: { agent: AgentName; iteration: number };
+  tokens: { input: number; output: number };
+  /** Tool calls that returned an error: denied by the agent's sandbox rules, or failed. */
+  refused: { seq: number; agent: AgentName; name: string; path?: string }[];
+  end?: { status: string; iterations: number; tokens: { input: number; output: number } };
+  clauses: ClauseRow[];
+  /** What the builder was told after the latest failing verify: clause results only, never test source. */
+  feedback?: { iteration: number; results: ClauseResult[] };
+  timeline: TimelineEntry[];
+}
+
+const last = <T>(xs: T[]): T | undefined => xs[xs.length - 1];
+
+function toolText(e: Extract<StoredEvent, { type: "tool" }>): string {
+  const target = e.path ? ` ${e.path}` : "";
+  if (!e.ok) return `⊘ ${e.name}${target} · refused or failed`;
+  if (e.name === "run_check" && e.check) return `run_check ${e.check} · ${e.passed ? "passed" : "failed"}`;
+  return `${e.name}${target}`;
+}
+
+function stopText(stop: AgentStop): string {
+  switch (stop) {
+    case "finished":
+    case "end_turn":
+      return "";
+    case "max_turns":
+      return " · hit the turn limit";
+    case "budget":
+      return " · hit the token budget";
+    case "refusal":
+      return " · Claude declined";
+    case "max_tokens":
+      return " · reply cut off";
+    case "stopped":
+      return " · stopped";
+  }
+}
+
+export function deriveRun(events: readonly StoredEvent[]): RunView {
+  const v: RunView = {
+    started: false,
+    targets: [],
+    tests: [],
+    missing: [],
+    red: { state: "pending" },
+    builds: [],
+    tokens: { input: 0, output: 0 },
+    refused: [],
+    clauses: [],
+    timeline: [],
+  };
+  let vacuous: string[] = [];
+  let broken: string[] = [];
+  const firstAt = events[0]?.at;
+  const add = (e: StoredEvent, actor: Actor, text: string, tone: Tone = "", kind: TimelineEntry["kind"] = "other") =>
+    v.timeline.push({ seq: e.seq, t: e.at - (firstAt ?? e.at), actor, text, tone, kind });
+
+  for (const e of events) {
+    v.firstAt ??= e.at;
+    v.lastAt = e.at;
+    switch (e.type) {
+      case "run-start":
+        v.started = true;
+        v.targets = e.targets;
+        v.model = e.model;
+        v.sandbox = e.sandbox;
+        v.limits = e.limits;
+        add(e, "system", `run started · ${plural(e.targets.length, "target clause")}`);
+        break;
+      case "blocked":
+        v.blocked = e.issues;
+        add(e, "system", `⊘ blocked · ${plural(e.issues.length, "open issue")}`, "bad");
+        break;
+      case "agent-start": {
+        const round = { iteration: e.iteration, state: "working" as const };
+        if (e.agent === "test-agent") {
+          v.tests.push(round);
+          if (e.iteration > 1) v.red = { state: "running" };
+          add(e, e.agent, e.iteration === 1 ? "started" : `repair attempt ${e.iteration - 1} started`);
+        } else {
+          v.builds.push({ ...round, checks: [] });
+          if (v.red.state !== "done") v.red = { state: "done", vacuous };
+          add(e, e.agent, e.iteration === 1 ? "attempt 1 started" : `attempt ${e.iteration} started with feedback`);
+        }
+        v.active = { agent: e.agent, iteration: e.iteration };
+        break;
+      }
+      case "tool": {
+        const round = e.agent === "test-agent" ? last(v.tests) : last(v.builds);
+        if (round) round.lastTool = { name: e.name, ...(e.path ? { path: e.path } : {}) };
+        if (!e.ok) v.refused.push({ seq: e.seq, agent: e.agent, name: e.name, ...(e.path ? { path: e.path } : {}) });
+        if (e.name === "run_check" && e.check && e.passed !== undefined) last(v.builds)?.checks.push({ check: e.check, passed: e.passed });
+        const failedCheck = e.name === "run_check" && e.passed === false;
+        if (isStep(e)) add(e, e.agent, toolText(e), !e.ok ? "bad" : failedCheck ? "warn" : "", e.ok ? "other" : "refused");
+        break;
+      }
+      case "usage":
+        v.tokens = e.tokens;
+        break;
+      case "files": {
+        const round = (e.stage === "tests" ? v.tests : v.builds).find((r) => r.iteration === e.iteration);
+        if (round) round.files = e.paths;
+        break;
+      }
+      case "agent-end": {
+        const round = (e.agent === "test-agent" ? v.tests : v.builds).find((r) => r.iteration === e.iteration);
+        if (round) Object.assign(round, { state: "done", turns: e.turns, stop: e.stop, summary: e.summary });
+        if (v.active?.agent === e.agent) delete v.active;
+        if (e.agent === "test-agent" && v.red.state === "pending") v.red = { state: "running" };
+        const summary = e.summary ? ` · ${e.summary}` : "";
+        add(e, e.agent, `done · ${plural(e.turns, "turn")}${stopText(e.stop)}${summary}`, e.stop === "refusal" ? "warn" : "");
+        break;
+      }
+      case "tests-missing":
+        v.missing = e.clauses;
+        add(e, "system", `✗ no test written for ${e.clauses.join(", ")}`, "bad");
+        break;
+      case "vacuous-tests":
+        vacuous = e.clauses;
+        v.red = { state: "done", vacuous };
+        add(e, "system", `! red check: ${e.clauses.join(", ")} ${e.clauses.length === 1 ? "passes" : "pass"} with no code`, "warn");
+        break;
+      case "tests-broken":
+        broken = e.clauses;
+        v.red = { state: "broken", clauses: e.clauses };
+        add(e, "system", `✗ tests still don't load: ${e.clauses.join(", ")}`, "bad");
+        break;
+      case "verify": {
+        const build = v.builds.find((b) => b.iteration === e.iteration);
+        if (build) Object.assign(build, { verify: e.summary, verifySeq: e.seq });
+        const failing = e.summary.results.filter((r) => r.status !== "passed");
+        if (failing.length) v.feedback = { iteration: e.iteration, results: failing };
+        const failed = failing.length ? ` · ${failing.map((r) => r.id).join(", ")} failed` : "";
+        add(e, "system", `verify #${e.iteration} · ${e.summary.passed}/${e.summary.total} passed${failed}`, e.summary.allPassed ? "ok" : "bad", "verify");
+        break;
+      }
+      case "run-end":
+        v.end = { status: e.status, iterations: e.iterations, tokens: e.tokens };
+        v.tokens = e.tokens;
+        delete v.active;
+        add(
+          e,
+          "system",
+          `run ${e.status.replace("-", " ")} · ${plural(e.iterations, "build")} · ${num(tokenSum(e.tokens))} tokens`,
+          e.status === "passed" ? "ok" : e.status === "stopped" ? "" : "bad",
+        );
+        break;
+    }
+  }
+
+  // A feedback block only matters once it was sent, or while it's the latest result.
+  if (v.feedback && v.end?.status === "passed") delete v.feedback;
+
+  v.clauses = v.targets.map((id) => {
+    const byBuild = new Map<number, ClauseResult>();
+    for (const b of v.builds) {
+      const r = b.verify?.results.find((x) => x.id === id);
+      if (r) byBuild.set(b.iteration, r);
+    }
+    const latest = [...byBuild.values()].pop();
+    return {
+      id,
+      byBuild,
+      ...(latest ? { latest } : {}),
+      vacuous: vacuous.includes(id),
+      missing: v.missing.includes(id),
+      broken: broken.includes(id),
+    };
+  });
+  return v;
+}
+
+/** The latest verify result, for "2 / 3 passing". */
+export function latestVerify(v: RunView): VerificationSummary | undefined {
+  return [...v.builds].reverse().find((b) => b.verify)?.verify;
+}
+
+/**
+ * Events worth a step in replay and a line in the timeline. Token and file bookkeeping are left
+ * out, and so is the `finish` tool call: the agent-end line after it carries the same summary.
+ */
+export const isStep = (e: StoredEvent) => e.type !== "usage" && e.type !== "files" && !(e.type === "tool" && e.name === "finish" && e.ok);

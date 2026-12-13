@@ -1,0 +1,169 @@
+import type { Clause } from "@specloop/core";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+import { ApiError, OfflineError, type RunMeta, type StoredEvent } from "../src/api.js";
+import { ErrorCard } from "../src/components/ui.js";
+import { versionsFor } from "../src/pages/code.js";
+import { testFileFor } from "../src/pages/clause-drawer.js";
+import { LiveView, ReplayView } from "../src/pages/run.js";
+import { Outcome, pipelineSteps } from "../src/pages/run-parts.js";
+import { RunsView } from "../src/pages/runs.js";
+import { deriveRun, isStep } from "../src/run-model.js";
+import { demoEvents } from "./demo-run.js";
+
+/** Markup as plain text, so assertions read like what's on screen. */
+const text = (html: string) => html.replace(/<[^>]+>/g, " ").replace(/&#x27;/g, "'").replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/\s+/g, " ");
+
+const meta = (over: Partial<RunMeta> = {}): RunMeta => ({
+  id: "ce7d702a-965c-489a-9a61-3e690304e92a",
+  project: "examples",
+  feature: "002-slugify",
+  mode: "demo",
+  model: "scripted",
+  state: "passed",
+  createdAt: 1,
+  startedAt: demoEvents[0]!.at,
+  endedAt: demoEvents.at(-1)!.at,
+  limits: { iterations: 4, tokens: 3_000_000 },
+  result: { iterations: 2, passed: 3, total: 3, vacuous: ["US1-AS3"], tokens: { input: 7000, output: 1400 } },
+  eventCount: demoEvents.length,
+  ...over,
+});
+
+const clause = (id: string, given: string): Clause => ({
+  id,
+  kind: "acceptance",
+  text: "",
+  story: "US1",
+  gwt: { given, when: "slugify is called", then: "it works" },
+  clarifications: [],
+  hash: "h",
+  source: { file: "spec.md", line: 1 },
+});
+const clauses = new Map([["US1-AS2", clause("US1-AS2", 'text such as "a  --  b!"')]]);
+const upTo = (pred: (e: StoredEvent) => boolean) => demoEvents.slice(0, demoEvents.findIndex(pred) + 1);
+
+describe("live view", () => {
+  it("shows the builder at work, with the feedback it got and the refused calls", () => {
+    const events = upTo((e) => e.type === "agent-start" && e.agent === "builder" && e.iteration === 2);
+    const html = text(
+      renderToStaticMarkup(<LiveView meta={meta({ state: "running", endedAt: undefined, result: undefined })} events={events} clauses={clauses} title="Slugify" connection="live" />),
+    );
+    expect(html).toContain("Slugify Running · builder attempt 2");
+    expect(html).toContain("Stop run");
+    expect(html).toContain("2 / 3 passing");
+    expect(html).toContain("4 · Build #1 ✗ 2 / 3 passed");
+    expect(html).toContain("5 · Build #2 ● thinking…");
+    expect(html).toContain("US1-AS2 · failed in build #1 AssertionError: expected 'a------b!' to be 'a-b'");
+    expect(html).toContain("test-agent · write_file src/index.ts");
+    expect(html).toContain("builder · read_file tests/US1-AS1.test.ts");
+    expect(html).toContain('Given text such as "a -- b!", when slugify is called, then it works'); // spaces collapsed by text()
+    expect(html).toContain("Build 2 of 4");
+    expect(html).not.toContain("Reconnecting");
+  });
+
+  it("says when the stream is reconnecting", () => {
+    const html = text(renderToStaticMarkup(<LiveView meta={meta({ state: "running" })} events={demoEvents.slice(0, 5)} clauses={clauses} title="Slugify" connection="reconnecting" />));
+    expect(html).toContain("Reconnecting");
+    expect(html).toContain("picks up after event 5");
+  });
+});
+
+describe("replay view", () => {
+  it("opens at the end of a finished run", () => {
+    const html = text(renderToStaticMarkup(<ReplayView meta={meta()} events={demoEvents} clauses={clauses} title="Slugify" at={null} setAt={() => {}} />));
+    expect(html).toContain("✓ Passed in 2 builds");
+    expect(html).toContain("All 3 clauses pass after 2 builds");
+    expect(html).toContain("US1-AS3 passes with no code. Worth tightening");
+    const steps = demoEvents.filter(isStep).length;
+    expect(html).toContain(`event ${steps} / ${steps}`);
+    expect(html).toContain("8,400");
+  });
+
+  it("shows the run as it was at a chosen event", () => {
+    const verify1 = demoEvents.find((e) => e.type === "verify")!.seq;
+    const html = text(renderToStaticMarkup(<ReplayView meta={meta()} events={demoEvents} clauses={clauses} title="Slugify" at={verify1} setAt={() => {}} />));
+    expect(html).toMatch(/event \d+ \/ \d+/);
+    expect(html).toContain("4 · Build #1 ✗ 2 / 3 passed");
+    expect(html).not.toContain("Build #2 ✓");
+  });
+});
+
+describe("outcomes", () => {
+  const view = deriveRun(demoEvents);
+  const outcome = (over: Partial<RunMeta>, v = view) => text(renderToStaticMarkup(<Outcome meta={meta(over)} view={v} />));
+
+  it("explains each way a run can end", () => {
+    expect(outcome({ state: "failed" })).toContain("kept failing");
+    expect(outcome({ state: "budget-exceeded" })).toContain("Stopped at the 3,000,000 token budget");
+    expect(outcome({ state: "stopped" })).toContain("You stopped this run during build #2");
+    expect(outcome({ state: "interrupted" })).toContain("The server stopped during this run");
+    expect(outcome({ state: "crashed", error: "Error: spawn docker ENOENT" })).toContain("Error: spawn docker ENOENT");
+    expect(outcome({ state: "agent-stopped" })).toContain("stopped with a refusal");
+    const blocked = deriveRun([
+      { seq: 1, at: 1, type: "blocked", issues: [{ level: "error", code: "needs-clarification", message: "expiry period not specified", ref: "FR-003" }] },
+    ]);
+    expect(outcome({ state: "blocked" }, blocked)).toContain("FR-003 expiry period not specified");
+  });
+
+  it("marks every pipeline step of a finished run", () => {
+    expect(pipelineSteps(view, true).map((s) => `${s.label}: ${s.text}`)).toEqual([
+      "Validate: ✓ Ready",
+      "Hidden tests: ✓ 3 files, 2 turns",
+      "Red check: ! 1 vacuous test",
+      "Build #1: ✗ 2 / 3 passed",
+      "Build #2: ✓ 3 / 3 passed",
+    ]);
+  });
+});
+
+describe("runs list", () => {
+  it("summarizes runs and fills in the running one from its events", () => {
+    const running = meta({ id: "run-b", state: "running", endedAt: undefined, result: undefined });
+    const runs = [running, meta({ id: "run-c", state: "queued", startedAt: undefined, endedAt: undefined, result: undefined }), meta({ id: "run-a" })];
+    const live = { id: "run-b", view: deriveRun(upTo((e) => e.type === "verify")) };
+    const html = text(renderToStaticMarkup(<RunsView runs={runs} features={[{ id: "002-slugify", title: "Slugify", stories: 1, clauses: 7, tasks: 2, blocked: false }]} live={live} />));
+    expect(html).toContain("Running 1 1 queued behind it");
+    expect(html).toContain("Passed 1 of 1 finished run");
+    expect(html).toContain("All 3");
+    expect(html).toContain("Active 2");
+    expect(html).toContain("2 / 3"); // the running run, from its events
+    expect(html).toContain("3 / 3 · 1 vacuous");
+    expect(html).toContain("waiting");
+  });
+});
+
+describe("files", () => {
+  const snaps = [
+    { stage: "tests" as const, iteration: 1, files: ["tests/US1-AS1.test.ts", "tests/US1-AS10.test.ts"] },
+    { stage: "src" as const, iteration: 1, files: ["src/index.ts"] },
+    { stage: "src" as const, iteration: 2, files: ["src/index.ts", "src/util.ts"] },
+  ];
+
+  it("offers each build of a file and the diff between builds", () => {
+    expect(versionsFor(snaps, "src/index.ts").map((v) => v.label)).toEqual(["Diff #1 → #2", "Build #1", "Build #2"]);
+    expect(versionsFor(snaps, "src/util.ts").map((v) => v.label)).toEqual(["Build #2"]);
+    expect(versionsFor(snaps, "tests/US1-AS1.test.ts").map((v) => v.label)).toEqual(["Tests"]);
+  });
+
+  it("finds a clause's test file without matching a longer id", () => {
+    expect(testFileFor(snaps[0]!.files, "US1-AS1")).toBe("tests/US1-AS1.test.ts");
+    expect(testFileFor(snaps[0]!.files, "US1-AS2")).toBeUndefined();
+  });
+});
+
+describe("error cards", () => {
+  it("tells you how to start the server, or how to sign in for Claude runs", () => {
+    const offline = text(renderToStaticMarkup(<ErrorCard error={new OfflineError()} retry={() => {}} />));
+    expect(offline).toContain("Server offline");
+    expect(offline).toContain("pnpm -r build && pnpm --filter @specloop/server start");
+    expect(offline).toContain("Retry");
+
+    const creds = new ApiError("No Claude credentials found. Run `ant auth login`, or set ANTHROPIC_API_KEY.", 400);
+    const unavailable = text(renderToStaticMarkup(<ErrorCard error={creds} />));
+    expect(unavailable).toContain("Claude unavailable");
+    expect(unavailable).toContain("ant auth login");
+
+    expect(text(renderToStaticMarkup(<ErrorCard error={new ApiError("Run not found", 404)} />))).toContain("Not found Run not found");
+  });
+});
