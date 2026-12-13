@@ -30,9 +30,14 @@ export interface LLMResponse {
 }
 
 /** The one thing agents need from a model. Swap in a fake for tests. */
+export interface CallOptions {
+  /** Aborts the request: `complete` then rejects. */
+  signal?: AbortSignal;
+}
+
 export interface LLM {
   readonly model: string;
-  complete(req: LLMRequest): Promise<LLMResponse>;
+  complete(req: LLMRequest, opts?: CallOptions): Promise<LLMResponse>;
 }
 
 export interface ClaudeOptions {
@@ -107,9 +112,10 @@ export class ClaudeLLM implements LLM {
     this.client = sharedClient(this.opts.apiKey, this.opts.profile);
   }
 
-  async complete(req: LLMRequest): Promise<LLMResponse> {
+  async complete(req: LLMRequest, opts: CallOptions = {}): Promise<LLMResponse> {
     // Streaming avoids HTTP timeouts on long generations; we only need the final message.
-    const stream = this.client.messages.stream({
+    const stream = this.client.messages.stream(
+      {
       model: this.opts.model,
       max_tokens: this.opts.maxTokens,
       thinking: { type: "adaptive" },
@@ -118,7 +124,9 @@ export class ClaudeLLM implements LLM {
       system: [{ type: "text", text: req.system, cache_control: { type: "ephemeral" } }],
       messages: req.messages as Anthropic.Messages.MessageParam[],
       tools: req.tools as Anthropic.Messages.Tool[],
-    });
+      },
+      opts.signal ? { signal: opts.signal } : undefined,
+    );
     const msg = await stream.finalMessage();
     const cacheRead = msg.usage.cache_read_input_tokens ?? 0;
     const cacheWrite = msg.usage.cache_creation_input_tokens ?? 0;

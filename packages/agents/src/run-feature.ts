@@ -9,6 +9,7 @@ import {
 } from "@specloop/core";
 import { Sandbox, type Executor } from "@specloop/sandbox";
 import { feedbackFor, runBuilder, runTestAgent, type FeatureContext } from "./agents.js";
+import { checkPassed } from "./tools.js";
 import type { LLM } from "./llm.js";
 import { Budget, type AgentStop } from "./loop.js";
 import { typescriptVitest, type Toolchain } from "./toolchain.js";
@@ -16,10 +17,14 @@ import { typescriptVitest, type Toolchain } from "./toolchain.js";
 export type AgentName = "test-agent" | "builder";
 
 export type RunEvent = { at: number } & (
-  | { type: "run-start"; targets: string[]; model: string; sandbox: string }
+  | { type: "run-start"; targets: string[]; model: string; sandbox: string; limits: { iterations: number; tokens: number } }
   | { type: "blocked"; issues: Issue[] }
   | { type: "agent-start"; agent: AgentName; iteration: number }
-  | { type: "tool"; agent: AgentName; name: string; path?: string; ok: boolean }
+  | { type: "tool"; agent: AgentName; name: string; path?: string; ok: boolean; check?: string; passed?: boolean }
+  /** Run token totals so far, after each model call. */
+  | { type: "usage"; agent: AgentName; tokens: { input: number; output: number } }
+  /** A snapshot of tests/ or src/ went to onFiles. */
+  | { type: "files"; stage: FileStage; iteration: number; paths: string[] }
   | { type: "agent-end"; agent: AgentName; iteration: number; stop: AgentStop; turns: number; summary: string }
   | { type: "tests-missing"; clauses: string[] }
   | { type: "vacuous-tests"; clauses: string[] }
@@ -28,7 +33,18 @@ export type RunEvent = { at: number } & (
   | { type: "run-end"; status: RunStatus; iterations: number; tokens: { input: number; output: number } }
 );
 
-export type RunStatus = "passed" | "failed" | "blocked" | "tests-incomplete" | "budget-exceeded" | "agent-stopped";
+export type RunStatus = "passed" | "failed" | "blocked" | "tests-incomplete" | "budget-exceeded" | "agent-stopped" | "stopped";
+
+export type FileStage = "tests" | "src";
+
+/** The test agent's tests/ after each attempt, or the builder's src/ after each build. */
+export interface FileSnapshot {
+  stage: FileStage;
+  iteration: number;
+  files: Record<string, string>;
+}
+
+const MAX_SNAPSHOT_FILE = 256 * 1024;
 
 export interface RunResult {
   status: RunStatus;
@@ -58,6 +74,10 @@ export interface RunOptions {
   maxTokens?: number;
   keepWorkspaces?: boolean;
   onEvent?: (e: RunEvent) => void;
+  /** Receives the files after each agent attempt, for viewing after the run. */
+  onFiles?: (s: FileSnapshot) => void | Promise<void>;
+  /** Stops the run at the next step; an in-flight model call is aborted. Ends with status "stopped". */
+  signal?: AbortSignal;
 }
 
 /**
@@ -131,7 +151,13 @@ export async function runFeature(opts: RunOptions): Promise<RunResult> {
     targets,
     toolchain,
   };
-  emit({ type: "run-start", targets: targets.map((t) => t.id), model: opts.llm.model, sandbox: opts.executor.kind });
+  emit({
+    type: "run-start",
+    targets: targets.map((t) => t.id),
+    model: opts.llm.model,
+    sandbox: opts.executor.kind,
+    limits: { iterations: maxIterations, tokens: budget.maxTokens },
+  });
 
   const testSb = await Sandbox.create(opts.executor, "specloop-tests-");
   const buildSb = await Sandbox.create(opts.executor, "specloop-build-");
@@ -139,9 +165,32 @@ export async function runFeature(opts: RunOptions): Promise<RunResult> {
   await seed(buildSb, toolchain);
 
   const events = (agent: AgentName) => ({
-    onTool: (name: string, input: Record<string, unknown>, ok: boolean) =>
-      emit({ type: "tool", agent, name, ok, ...(typeof input.path === "string" ? { path: input.path } : {}) }),
+    onTool: (name: string, input: Record<string, unknown>, ok: boolean, output: string) =>
+      emit({
+        type: "tool",
+        agent,
+        name,
+        ok,
+        ...(typeof input.path === "string" ? { path: input.path } : {}),
+        ...(name === "run_check" && ok && typeof input.check === "string"
+          ? { check: input.check, passed: checkPassed(input.check, output) }
+          : {}),
+      }),
+    onModelCall: () => emit({ type: "usage", agent, tokens: tokens() }),
   });
+  const signal = opts.signal ? { signal: opts.signal } : {};
+  const aborted = () => opts.signal?.aborted ?? false;
+
+  const snapshot = async (stage: FileStage, iteration: number, sb: Sandbox) => {
+    if (!opts.onFiles) return;
+    const files: Record<string, string> = {};
+    for (const p of await sb.workspace.list(stage)) {
+      const content = await sb.workspace.read(p);
+      if (content.length <= MAX_SNAPSHOT_FILE) files[p] = content;
+    }
+    await opts.onFiles({ stage, iteration, files });
+    emit({ type: "files", stage, iteration, paths: Object.keys(files) });
+  };
 
   const finish = async (status: RunStatus, iterations: number, extra: Partial<RunResult> = {}): Promise<RunResult> => {
     emit({ type: "run-end", status, iterations, tokens: tokens() });
@@ -159,11 +208,15 @@ export async function runFeature(opts: RunOptions): Promise<RunResult> {
     };
   };
 
+  let iteration = 0;
+  let vacuous: string[] = [];
   try {
     // 1. Hidden tests, written from the spec alone.
     emit({ type: "agent-start", agent: "test-agent", iteration: 1 });
-    const t = await runTestAgent({ llm: opts.llm, budget, sandbox: testSb, ctx, events: events("test-agent") });
+    const t = await runTestAgent({ llm: opts.llm, budget, sandbox: testSb, ctx, events: events("test-agent"), ...signal });
     emit({ type: "agent-end", agent: "test-agent", iteration: 1, stop: t.stop, turns: t.turns, summary: t.summary });
+    if (aborted()) return finish("stopped", 0);
+    await snapshot("tests", 1, testSb);
     if (t.stop === "budget") return finish("budget-exceeded", 0);
     if (t.missing.length) {
       emit({ type: "tests-missing", clauses: t.missing });
@@ -183,18 +236,22 @@ export async function runFeature(opts: RunOptions): Promise<RunResult> {
       }
       emit({ type: "agent-start", agent: "test-agent", iteration: attempt + 1 });
       const repair = broken.map((b) => `### ${toolchain.testFile(b.id)}\n${b.failures.join("\n")}`).join("\n\n");
-      const fix = await runTestAgent({ llm: opts.llm, budget, sandbox: testSb, ctx, repair, events: events("test-agent") });
+      const fix = await runTestAgent({ llm: opts.llm, budget, sandbox: testSb, ctx, repair, events: events("test-agent"), ...signal });
       emit({ type: "agent-end", agent: "test-agent", iteration: attempt + 1, stop: fix.stop, turns: fix.turns, summary: fix.summary });
+      if (aborted()) return finish("stopped", 0);
+      await snapshot("tests", attempt + 1, testSb);
       if (fix.stop === "budget") return finish("budget-exceeded", 0);
       red = await verify(opts.executor, toolchain, undefined, testSb, targets);
     }
-    const vacuous = red.results.filter((r) => r.status === "passed").map((r) => r.id);
+    vacuous = red.results.filter((r) => r.status === "passed").map((r) => r.id);
     if (vacuous.length) emit({ type: "vacuous-tests", clauses: vacuous });
 
     // 3. Build → verify → feedback.
     let feedback: string | undefined;
     let verification: VerificationSummary | undefined;
     for (let i = 1; i <= maxIterations; i++) {
+      if (aborted()) return finish("stopped", iteration, { vacuous });
+      iteration = i;
       emit({ type: "agent-start", agent: "builder", iteration: i });
       const b = await runBuilder({
         llm: opts.llm,
@@ -204,8 +261,11 @@ export async function runFeature(opts: RunOptions): Promise<RunResult> {
         iteration: i,
         ...(feedback ? { feedback } : {}),
         events: events("builder"),
+        ...signal,
       });
       emit({ type: "agent-end", agent: "builder", iteration: i, stop: b.stop, turns: b.turns, summary: b.summary });
+      if (aborted()) return finish("stopped", i, { vacuous });
+      await snapshot("src", i, buildSb);
       if (b.stop === "refusal") return finish("agent-stopped", i, { vacuous });
 
       verification = await verify(opts.executor, toolchain, buildSb, testSb, targets);
@@ -220,6 +280,7 @@ export async function runFeature(opts: RunOptions): Promise<RunResult> {
     }
     return finish("failed", maxIterations, { ...(verification ? { verification } : {}), vacuous });
   } catch (e) {
+    if (aborted()) return finish("stopped", iteration, { vacuous });
     if (!opts.keepWorkspaces) await Promise.all([testSb.dispose(), buildSb.dispose()]);
     throw e;
   }

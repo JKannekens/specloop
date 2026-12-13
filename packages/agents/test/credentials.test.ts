@@ -164,6 +164,31 @@ describe("ClaudeLLM", () => {
     expect(api.auth).toEqual(["Bearer tok-1", "Bearer tok-1", "Bearer tok-1"]);
   });
 
+  it("aborts an in-flight request when the signal fires", async () => {
+    let requests = 0;
+    let closed!: () => void;
+    const disconnected = new Promise<void>((r) => (closed = r));
+    // An API that accepts the request and never answers, like a long generation.
+    server = createServer((req, res) => {
+      requests++;
+      req.resume();
+      res.on("close", () => closed());
+    });
+    await new Promise<void>((r) => server!.listen(0, "127.0.0.1", () => r()));
+    process.env.ANTHROPIC_API_KEY = "sk-test";
+    process.env.ANTHROPIC_BASE_URL = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+    const stop = new AbortController();
+    const call = new ClaudeLLM().complete({ system: "s", messages: [{ role: "user", content: "hi" }], tools: [] }, { signal: stop.signal });
+    await new Promise((r) => setTimeout(r, 100));
+    stop.abort();
+
+    await expect(call).rejects.toThrow();
+    await disconnected; // the HTTP request was dropped, not left running
+    expect(requests).toBe(1); // and not retried
+    server.closeAllConnections();
+  });
+
   it("uses ANTHROPIC_API_KEY instead when it is set", async () => {
     const api = await fakeApi();
     await fakeAntLogin(api.url);

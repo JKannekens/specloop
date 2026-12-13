@@ -55,6 +55,7 @@ export async function runTestAgent(args: {
   /** Errors from a previous attempt's test files that the agent must fix. */
   repair?: string;
   events?: AgentEvents;
+  signal?: AbortSignal;
 }): Promise<AgentResult & { missing: string[] }> {
   const { ctx, sandbox } = args;
   const prompt = args.repair
@@ -88,6 +89,7 @@ export async function runTestAgent(args: {
       finishTool("Call when every clause has a test file."),
     ],
     ...(args.events ? { events: args.events } : {}),
+    ...(args.signal ? { signal: args.signal } : {}),
   });
 
   const missing: string[] = [];
@@ -119,6 +121,7 @@ export async function runBuilder(args: {
   iteration: number;
   feedback?: string;
   events?: AgentEvents;
+  signal?: AbortSignal;
 }): Promise<AgentResult> {
   const { ctx, sandbox } = args;
   const prompt =
@@ -157,5 +160,6 @@ export async function runBuilder(args: {
       finishTool(`Call when the implementation is complete and ${ctx.toolchain.prompts.readyWhen}.`),
     ],
     ...(args.events ? { events: args.events } : {}),
+    ...(args.signal ? { signal: args.signal } : {}),
   });
 }

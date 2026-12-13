@@ -1,5 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { Budget, runAgent, ScriptedLLM, text, toolUse, type LLM, type LLMRequest, type LLMResponse, type Tool } from "../src/index.js";
+import {
+  Budget,
+  checkPassed,
+  runAgent,
+  ScriptedLLM,
+  text,
+  toolUse,
+  type CallOptions,
+  type LLM,
+  type LLMRequest,
+  type LLMResponse,
+  type Tool,
+} from "../src/index.js";
 
 const echo: Tool = {
   name: "echo",
@@ -28,6 +40,52 @@ describe("runAgent", () => {
     const r = await runAgent({ llm, system: "x", prompt: "go", tools: [echo], budget: new Budget(1e6) });
     expect(r.stop).toBe("end_turn");
     expect(r.summary).toBe("ok, stopping");
+  });
+
+  it("passes each tool's output to onTool and reports every model call", async () => {
+    const llm = new ScriptedLLM().on(/x/, [toolUse("echo", { a: 1 })], [toolUse("finish", {})]);
+    const tools: [string, boolean, string][] = [];
+    let calls = 0;
+    await runAgent({
+      llm,
+      system: "x",
+      prompt: "go",
+      tools: [echo, finish],
+      budget: new Budget(1e6),
+      events: { onTool: (name, _input, ok, output) => tools.push([name, ok, output]), onModelCall: () => calls++ },
+    });
+    expect(tools).toEqual([
+      ["echo", true, 'echo {"a":1}'],
+      ["finish", true, "Done."],
+    ]);
+    expect(calls).toBe(2);
+  });
+
+  it("does not call the model once its signal is aborted", async () => {
+    const llm = new ScriptedLLM().on(/x/, [toolUse("echo", {})]);
+    const stop = new AbortController();
+    stop.abort();
+    const r = await runAgent({ llm, system: "x", prompt: "go", tools: [echo], budget: new Budget(1e6), signal: stop.signal });
+    expect(r).toMatchObject({ stop: "stopped", turns: 0 });
+    expect(llm.calls).toHaveLength(0);
+  });
+
+  it("aborts an in-flight model call and returns stopped", async () => {
+    let seen: AbortSignal | undefined;
+    const hanging: LLM = {
+      model: "hanging",
+      complete: (_req: LLMRequest, opts?: CallOptions) =>
+        new Promise<LLMResponse>((_resolve, reject) => {
+          seen = opts?.signal;
+          opts?.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+        }),
+    };
+    const stop = new AbortController();
+    const run = runAgent({ llm: hanging, system: "x", prompt: "go", tools: [echo], budget: new Budget(1e6), signal: stop.signal });
+    await new Promise((r) => setTimeout(r, 10));
+    stop.abort();
+    expect(await run).toMatchObject({ stop: "stopped", turns: 0 });
+    expect(seen).toBe(stop.signal);
   });
 
   it("stops when the shared budget is spent", async () => {
@@ -70,5 +128,14 @@ describe("runAgent", () => {
     const llm = new ScriptedLLM().on(/x/, [toolUse("echo", {})], [toolUse("echo", {})]);
     const r = await runAgent({ llm, system: "x", prompt: "go", tools: [echo], budget: new Budget(1e6), maxTurns: 2 });
     expect(r.stop).toBe("max_turns");
+  });
+});
+
+describe("checkPassed", () => {
+  it("reads run_check's result line", () => {
+    expect(checkPassed("typecheck", "typecheck: PASSED\n")).toBe(true);
+    expect(checkPassed("typecheck", "typecheck: FAILED (exit 2)\nsrc/index.ts(1,1): error")).toBe(false);
+    expect(checkPassed("typecheck", "typecheck: TIMED OUT\n")).toBe(false);
+    expect(checkPassed("own_tests", "typecheck: PASSED\n")).toBe(false);
   });
 });
