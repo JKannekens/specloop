@@ -72,11 +72,36 @@ The eval cases work as a project too:
 | GET    | `/projects/:project/features/:id`  | Parsed spec, plan, tasks and validation issues                   |
 | POST   | `/runs`                            | `{ "project": "examples", "feature": "002-slugify", "mode": "demo" }` → `202` and the run |
 | GET    | `/runs`                            | All runs, newest first. `?project=examples` for one project's    |
-| GET    | `/runs/:id`                        | One run: project, feature, state, timings, result                |
+| GET    | `/runs/:id`                        | One run: project, feature, state, limits, timings, result        |
 | GET    | `/runs/:id/events`                 | Events as JSON (`?after=N`), or an SSE stream                    |
+| POST   | `/runs/:id/stop`                   | Stop a queued or running run → `202` and the run. `409` if it has already ended |
+| GET    | `/runs/:id/files`                  | The run's saved files: `[{ stage, iteration, files }]`           |
+| GET    | `/runs/:id/files/:stage/:iteration/*` | One saved file as plain text, e.g. `/runs/:id/files/src/2/src/index.ts` |
 
 Responses never include a project's folder path. Runs from every project execute one at a time.
 Later ones wait with `state: "queued"`.
+
+A run's `state` is `queued`, then `running`, then one of:
+- `passed`, `failed` (still failing after the last build) or `blocked` (the spec isn't ready)
+- `tests-incomplete` (the test agent couldn't write loadable tests) or `budget-exceeded`
+- `agent-stopped` (Claude declined to continue) or `stopped` (someone called `/stop`)
+- `interrupted` (the server stopped mid-run) or `crashed` (the error is in `error`)
+
+`limits` holds the run's build limit and token budget (`{ iterations, tokens }`), taken from its
+project's settings when the run is created.
+
+### Stopping
+
+`POST /runs/:id/stop` ends a queued run at once. A running run ends with `stopped` at its next
+step: an in-flight model call is aborted, but a check or verify that's already running finishes
+first. Its events and files up to that point are kept.
+
+### Files
+
+A run saves a copy of `tests/` after each test-agent attempt (`stage: "tests"`) and of `src/`
+after each build (`stage: "src"`), so you can show the code each build wrote, diff builds, and
+show the hidden tests once the run is over. Files over 256 KB are left out. The builder never
+sees `tests/`, and this API doesn't change that: the agents run inside the server, not through it.
 
 ### Streaming
 
@@ -100,11 +125,13 @@ Every event has `seq` (1, 2, 3, …), `at` (ms since epoch) and `type`:
 
 | type             | fields                                                              |
 | ---------------- | ------------------------------------------------------------------- |
-| `run-start`      | `targets` (clause IDs), `model`, `sandbox`                          |
+| `run-start`      | `targets` (clause IDs), `model`, `sandbox`, `limits` (`iterations`, `tokens`) |
 | `blocked`        | `issues` (why the spec can't run yet)                               |
 | `agent-start`    | `agent` (`test-agent` \| `builder`), `iteration`                    |
-| `tool`           | `agent`, `name`, `path?`, `ok` (false = denied or failed)           |
+| `tool`           | `agent`, `name`, `path?`, `ok` (false = denied or failed). For `run_check`: `check` and `passed` |
+| `usage`          | `agent`, `tokens` (`input`, `output`): the run's totals so far, after each model call |
 | `agent-end`      | `agent`, `iteration`, `stop`, `turns`, `summary`                    |
+| `files`          | `stage` (`tests` \| `src`), `iteration`, `paths`: a copy was saved; fetch it from `/runs/:id/files` |
 | `vacuous-tests`  | `clauses`: tests that passed with no code at all                    |
 | `tests-missing`  | `clauses` with no test file                                         |
 | `tests-broken`   | `clauses` whose test files still don't load after repair            |
@@ -129,6 +156,7 @@ TypeScript types: `RunEvent` from `@specloop/agents`, `RunMeta` and `StoredEvent
 | `ANTHROPIC_API_KEY`       |                          | Optional: overrides the `ant auth login` profile |
 | `ANTHROPIC_PROFILE`       | CLI's active profile     | Which `ant` profile to use               |
 
-Runs are saved as `meta.json` and an append-only `events.jsonl` per run. A run that was in
+Runs are saved as `meta.json`, an append-only `events.jsonl` and the saved files under
+`files/<stage>-<iteration>/`, one folder per run. A run that was in
 progress when the server stopped is marked `interrupted` on the next start. Runs saved before
 projects existed are given the `examples` project.
