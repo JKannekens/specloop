@@ -88,8 +88,9 @@ Ranges in brackets are 95% Wilson intervals, counting each case as one trial. Of
   The case checker now runs every case's tests against an empty module to catch this.
 - **Concurrent runs can lose an expired `ant auth login` session.** When the saved login token had
   expired, three runs started at once and each tried to refresh it. The first refresh replaced the
-  refresh token, so the other two failed with `invalid_grant` before any model call. The server can
-  hit the same race when it starts several runs together with an expired login.
+  refresh token, so the other two failed with `invalid_grant` before any model call. Since fixed:
+  every `ClaudeLLM` with the same credential setup now shares one SDK client, which coalesces the
+  refresh.
 
 ## Raw data
 
