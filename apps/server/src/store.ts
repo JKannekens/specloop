@@ -49,6 +49,8 @@ export interface RunMeta {
   baseCommit?: string;
   /** code "project": the project had uncommitted changes when the run was created. They aren't in the run. */
   dirty?: boolean;
+  /** code "project": the passed run was applied to this new branch of the project's repository. */
+  applied?: { branch: string; commit: string; at: number };
   /** Filled in when the run ends. */
   result?: {
     iterations: number;

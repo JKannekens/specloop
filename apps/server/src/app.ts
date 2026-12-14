@@ -3,7 +3,7 @@ import { findConstitution } from "@specloop/core";
 import { z } from "zod";
 import type { FeatureRepo } from "./features.js";
 import type { ProjectRepo } from "./projects.js";
-import { RunRequestError, type RunManager } from "./runner.js";
+import { ApplyError, RunRequestError, type RunManager } from "./runner.js";
 import { FILE_STAGES, FINAL_STATES, type RunMeta, type RunStore, type StoredEvent } from "./store.js";
 
 export interface AppDeps {
@@ -181,6 +181,22 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       .header("X-Content-Type-Options", "nosniff")
       .header("Content-Disposition", `attachment; filename="${name}"`)
       .send(patch);
+  });
+
+  /**
+   * A passed run on existing code: commit its change and the feature's acceptance tests to a new
+   * branch of the project's repository, at the run's base commit. 201 with the run, whose
+   * `applied` names the branch; 409 when it can't be applied, with the reason.
+   */
+  app.post<{ Params: { id: string } }>("/runs/:id/apply", async (req, reply) => {
+    const m = store.get(req.params.id);
+    if (!m) return reply.code(404).send(RUN_NOT_FOUND);
+    try {
+      return reply.code(201).send(await runs.apply(m.id));
+    } catch (e) {
+      if (e instanceof ApplyError) return reply.code(409).send({ error: e.message });
+      throw e;
+    }
   });
 
   /**

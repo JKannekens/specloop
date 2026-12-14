@@ -20,6 +20,8 @@ import {
 import { findConstitution, type Constitution } from "@specloop/core";
 import {
   depsScratch,
+  ApplyRefused,
+  commitToBranch,
   DockerExecutor,
   dockerInstaller,
   hasUncommittedChanges,
@@ -38,6 +40,9 @@ import { DEFAULT_PROJECT_ID, type Project, type ProjectRepo } from "./projects.j
 import type { RunMeta, RunMode, RunStore } from "./store.js";
 
 export class RunRequestError extends Error {}
+
+/** A run that can't be applied to a branch, and why (`POST /runs/:id/apply` answers 409). */
+export class ApplyError extends Error {}
 
 export interface RunnerConfig {
   /** Folder whose node_modules has vitest + typescript, for the local executor. */
@@ -106,6 +111,8 @@ export class RunManager {
   private active: Promise<void> | undefined;
   /** Runs that can still be stopped: queued or running. */
   private readonly stoppable = new Map<string, AbortController>();
+  /** Runs being applied to a branch right now. */
+  private readonly applying = new Set<string>();
   /**
    * After a claude-code run hits the plan's limit, the other claude-code runs wait until it resets:
    * the limit is per account, so they would stop at once too. API and demo runs go on.
@@ -172,6 +179,47 @@ export class RunManager {
     this.queue.push({ meta, project, feature, constitution, loop, stop });
     void this.pump();
     return snapshot;
+  }
+
+  /**
+   * Commits a passed run on existing code to a new branch of its project's repository, at the
+   * run's base commit: the change and the feature's acceptance tests, so later runs check them.
+   * Nothing is checked out, so the project's working tree and current branch aren't touched.
+   */
+  async apply(id: string): Promise<RunMeta> {
+    const m = this.store.get(id);
+    if (!m) throw new ApplyError(`Unknown run ${id}`);
+    if (m.code !== "project" || !m.baseCommit) throw new ApplyError("This run didn't build on the project's code, so there's no change to apply");
+    if (m.applied) throw new ApplyError(`This run is already applied to ${m.applied.branch}`);
+    if (m.state !== "passed") throw new ApplyError(`Only a passed run can be applied. This one ended as ${m.state}.`);
+    const project = this.projects.get(m.project);
+    if (!project) throw new ApplyError(`The project ${m.project} isn't registered any more`);
+    if (this.applying.has(id)) throw new ApplyError("This run is being applied");
+    this.applying.add(id);
+    try {
+      const patch = await this.store.patch(id, true);
+      if (patch === undefined) throw new ApplyError("This run has no patch");
+      const title = project.features.get(m.feature)?.spec.title;
+      const r = m.result;
+      const message = [
+        `specloop: ${m.feature} (run ${m.id.slice(0, 8)})`,
+        "",
+        ...(title ? [`${title}.`] : []),
+        ...(r ? [`${r.passed} of ${r.total} clauses pass after ${r.iterations} ${r.iterations === 1 ? "build" : "builds"}, with no regressions.`] : []),
+        "The feature's acceptance tests are included, so later runs check them too.",
+        "",
+        `Generated-by: specloop run ${m.id}`,
+        "",
+      ].join("\n");
+      const done = await commitToBranch({ root: project.root, baseCommit: m.baseCommit, branch: `specloop/${m.feature}-${m.id.slice(0, 8)}`, patch, message });
+      await this.store.update(id, { applied: { ...done, at: Date.now() } });
+      return this.store.get(id)!;
+    } catch (e) {
+      if (e instanceof ApplyRefused) throw new ApplyError(e.message);
+      throw e;
+    } finally {
+      this.applying.delete(id);
+    }
   }
 
   /**
