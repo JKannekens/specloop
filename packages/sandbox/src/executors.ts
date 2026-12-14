@@ -118,6 +118,8 @@ export interface DockerOptions {
   linkDeps: boolean;
   /** Folders in the workspace, relative to it, mounted read-only: a project's node_modules folders. */
   readOnly: string[];
+  /** Folders inside the read-only ones that stay writable: tools' scratch folders (depsScratch). */
+  writable: string[];
 }
 
 export const DEFAULT_DOCKER: DockerOptions = {
@@ -130,6 +132,7 @@ export const DEFAULT_DOCKER: DockerOptions = {
   user: hostUser(),
   linkDeps: true,
   readOnly: [],
+  writable: [],
 };
 
 /**
@@ -175,6 +178,7 @@ export class DockerExecutor implements Executor {
       "-e", "HOME=/tmp",
       "-v", `${workdir}:/work:rw`,
       ...o.readOnly.flatMap((p) => ["-v", `${workdir}/${p}:/work/${p}:ro`]),
+      ...o.writable.flatMap((p) => ["-v", `${workdir}/${p}:/work/${p}:rw`]),
       "-w", "/work",
       o.image,
       "sh", "-c", o.linkDeps ? `ln -sfn /deps/node_modules node_modules && ${command}` : command,

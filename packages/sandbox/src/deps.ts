@@ -112,9 +112,19 @@ async function nodeModulesFolders(root: string): Promise<string[]> {
 }
 
 /**
+ * Folders in node_modules that tools write to while they run: Vite bundles a config file into
+ * .vite-temp, and Vitest keeps its results cache in .vite.
+ */
+const DEPS_SCRATCH = [".vite", ".vite-temp"];
+
+/** The folders in a workspace's node_modules that commands may write to (DockerOptions.writable). */
+export const depsScratch = (deps: Deps): string[] => deps.paths.flatMap((p) => DEPS_SCRATCH.map((s) => `${p}/${s}`));
+
+/**
  * Gives a workspace the cached node_modules folders, as hardlinked copies: fast, and no extra disk
  * space. Each container mounts them read-only (DockerOptions.readOnly), so a command can't change
- * the shared files.
+ * the shared files. The scratch folders (depsScratch) are fresh, empty and the workspace's own:
+ * a write there can't reach the cache through a hardlink.
  */
 export async function linkDeps(deps: Deps, workspaceRoot: string): Promise<void> {
   for (const p of deps.paths) {
@@ -122,6 +132,11 @@ export async function linkDeps(deps: Deps, workspaceRoot: string): Promise<void>
     await rm(dest, { recursive: true, force: true });
     await mkdir(dirname(dest), { recursive: true });
     if (!(await cpLinked(join(deps.dir, p), dest))) await copyLinked(join(deps.dir, p), dest);
+  }
+  for (const s of depsScratch(deps)) {
+    const dest = join(workspaceRoot, s);
+    await rm(dest, { recursive: true, force: true });
+    await mkdir(dest, { recursive: true });
   }
 }
 

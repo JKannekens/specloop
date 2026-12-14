@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -8,6 +9,7 @@ import {
   headCommit,
   hasUncommittedChanges,
   installPlan,
+  depsScratch,
   linkDeps,
   makePatch,
   matchesAny,
@@ -158,6 +160,10 @@ describe("dependencies", () => {
     const cached = await stat(join(first.dir, "node_modules/dep/index.js"));
     expect(linked.ino).toBe(cached.ino);
     expect(await readFile(join(ws, "packages/a/node_modules/b/index.js"), "utf8")).toBe("b");
+    // Vite and Vitest write in node_modules: each workspace has its own empty folders for that.
+    expect(depsScratch(first)).toEqual(["node_modules/.vite", "node_modules/.vite-temp", "packages/a/node_modules/.vite", "packages/a/node_modules/.vite-temp"]);
+    for (const s of depsScratch(first)) expect((await stat(join(ws, s))).isDirectory()).toBe(true);
+    expect(existsSync(join(first.dir, "node_modules/.vite"))).toBe(false);
   });
 
   it("reports a failed install with its output", async () => {
@@ -182,8 +188,14 @@ describe("Workspace.delete", () => {
 
 describe("DockerExecutor for a project's image", () => {
   it("mounts the project's node_modules read-only and doesn't link the runner image's", () => {
-    const args = new DockerExecutor({ image: "node:22-bookworm-slim", linkDeps: false, readOnly: ["node_modules", "packages/a/node_modules"] }).buildArgs("/w", "npx vitest run", "n");
+    const args = new DockerExecutor({
+      image: "node:22-bookworm-slim",
+      linkDeps: false,
+      readOnly: ["node_modules", "packages/a/node_modules"],
+      writable: ["node_modules/.vite"],
+    }).buildArgs("/w", "npx vitest run", "n");
     expect(args).toContain("/w/node_modules:/work/node_modules:ro");
+    expect(args).toContain("/w/node_modules/.vite:/work/node_modules/.vite:rw");
     expect(args).toContain("/w/packages/a/node_modules:/work/packages/a/node_modules:ro");
     expect(args.at(-1)).toBe("npx vitest run");
     expect(args).toContain("none");

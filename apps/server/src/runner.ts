@@ -19,6 +19,7 @@ import {
 } from "@specloop/agents";
 import { findConstitution, type Constitution } from "@specloop/core";
 import {
+  depsScratch,
   DockerExecutor,
   dockerInstaller,
   hasUncommittedChanges,
@@ -357,7 +358,7 @@ export class RunManager {
       });
       await emit({ type: "prepare", step: "dependencies", cached: deps.cached, seconds: seconds(t) });
 
-      const executor = docker ? new DockerExecutor({ image, linkDeps: false, readOnly: deps.paths }) : new LocalExecutor(this.config.localDepsDir);
+      const executor = docker ? new DockerExecutor({ image, linkDeps: false, readOnly: deps.paths, writable: depsScratch(deps) }) : new LocalExecutor(this.config.localDepsDir);
       const run: ProjectRun = {
         baseDir,
         baseFiles,
