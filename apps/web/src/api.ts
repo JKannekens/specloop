@@ -41,6 +41,8 @@ export interface RunMeta {
   baseCommit?: string;
   /** The project had uncommitted changes when the run was created; they aren't in the run. */
   dirty?: boolean;
+  /** A passed run on existing code that was applied: the new branch and its commit. */
+  applied?: { branch: string; commit: string; at: number };
   startedAt?: number;
   endedAt?: number;
   result?: {
@@ -172,6 +174,8 @@ export const api = {
       body: JSON.stringify({ project, feature, mode }),
     }),
   stopRun: (id: string) => json<RunMeta>(`/runs/${enc(id)}/stop`, { method: "POST" }),
+  /** Commit a passed run on existing code to a new branch of the project's repository. */
+  applyRun: (id: string) => json<RunMeta>(`/runs/${enc(id)}/apply`, { method: "POST" }),
   /** Start the claude-code runs that wait for the plan's limit now, without waiting for the reset. */
   resumeQueue: () => json<{ pausedUntil?: number }>("/queue/resume", { method: "POST" }),
   eventsUrl: (id: string) => `${API}/runs/${enc(id)}/events`,

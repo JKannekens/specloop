@@ -6,6 +6,7 @@ import { API, type RunMeta, type StoredEvent } from "../src/api.js";
 import { useRunEvents } from "../src/hooks.js";
 import { ClauseDrawer } from "../src/pages/clause-drawer.js";
 import { LiveView, ReplayView } from "../src/pages/run.js";
+import { Outcome } from "../src/pages/run-parts.js";
 import { RunsView } from "../src/pages/runs.js";
 import { deriveRun, isStep } from "../src/run-model.js";
 import { demoEvents } from "./demo-run.js";
@@ -96,6 +97,43 @@ describe("live view", () => {
     const rows = timeline.getAllByText(/· refused$/);
     expect(rows.map((r) => r.textContent)).toEqual(["⊘ write_file src/index.ts · refused", "⊘ read_file tests/US1-AS1.test.ts · refused"]);
     expect(timeline.queryByText("run started · 3 target clauses")).toBeNull();
+  });
+});
+
+describe("applying a run on existing code", () => {
+  const project = { code: "project" as const, baseCommit: "4fcd2701e3b", mode: "claude" as const };
+  const passed = meta({ ...project, result: { iterations: 1, passed: 3, total: 3, vacuous: [], tokens: { input: 1, output: 1 }, regressions: 0, changed: 1 } });
+
+  it("commits it to a new branch through the API and says where it went", async () => {
+    const applied = { branch: "specloop/002-slugify-run-1", commit: "9f8e7d6c5b4a39281706f5e4d3c2b1a098765432", at: 2 };
+    const fetch = vi.fn(async () => new Response(JSON.stringify({ ...passed, applied }), { status: 201 }));
+    vi.stubGlobal("fetch", fetch);
+    render(<Outcome meta={passed} view={deriveRun(demoEvents)} />);
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Apply to a branch" })));
+    expect(fetch).toHaveBeenCalledWith(`${API}/runs/run-1/apply`, { method: "POST" });
+    const outcome = screen.getByLabelText("Outcome").textContent ?? "";
+    expect(outcome).toContain("on the new branch specloop/002-slugify-run-1 (commit 9f8e7d6)");
+    expect(outcome).toContain("git switch specloop/002-slugify-run-1");
+    expect(screen.queryByRole("button", { name: "Apply to a branch" })).toBeNull();
+  });
+
+  it("shows why the server refused", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ error: "The branch specloop/002-slugify-run-1 already exists" }), { status: 409 })));
+    render(<Outcome meta={passed} view={deriveRun(demoEvents)} />);
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Apply to a branch" })));
+    expect(screen.getByRole("alert").textContent).toBe("The branch specloop/002-slugify-run-1 already exists");
+    expect(screen.getByRole("button", { name: "Apply to a branch" })).toHaveProperty("disabled", false);
+  });
+
+  it("only offers it on passed runs that built on the project's code", () => {
+    render(<Outcome meta={meta({ result: passed.result })} view={deriveRun(demoEvents)} />);
+    expect(screen.queryByRole("button", { name: "Apply to a branch" })).toBeNull();
+    cleanup();
+    render(<Outcome meta={{ ...passed, state: "failed" }} view={deriveRun(demoEvents)} />);
+    expect(screen.queryByRole("button", { name: "Apply to a branch" })).toBeNull();
+    cleanup();
+    render(<Outcome meta={{ ...passed, applied: { branch: "specloop/x", commit: "abcdef0123", at: 1 } }} view={deriveRun(demoEvents)} />);
+    expect(screen.getByLabelText("Outcome").textContent).toContain("git switch specloop/x");
   });
 });
 

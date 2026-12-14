@@ -1,6 +1,6 @@
 import type { Clause } from "@specloop/core";
-import type { ReactNode } from "react";
-import { patchUrl, type RunMeta } from "../api.js";
+import { type ReactNode, useState } from "react";
+import { api, patchUrl, type RunMeta } from "../api.js";
 import { clauseSentence, num, plural, shortId, timeOfDay, tokenSum } from "../format.js";
 import { Link, setQuery } from "../router.js";
 import { type ClauseRow, latestVerify, type RunView, type TimelineEntry, type Tone } from "../run-model.js";
@@ -227,6 +227,57 @@ export const fmtT = (ms: number) => {
 
 /** What happened, for a run that has ended, with the next thing to do. */
 /**
+ * A passed run on existing code: commit it to a new branch of the project's repository, or say
+ * which branch it went to.
+ */
+export function ApplyToBranch({ meta }: { meta: RunMeta }) {
+  const [applied, setApplied] = useState(meta.applied);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<Error>();
+  if (applied) {
+    return (
+      <div className="stack" style={{ gap: 8, fontSize: 13 }}>
+        <div>
+          <span className="chip green">Applied</span> The change and the acceptance tests are on the new branch{" "}
+          <span className="mono">{applied.branch}</span> (commit <span className="mono">{applied.commit.slice(0, 7)}</span>). Merge it, or open a pull
+          request from it.
+        </div>
+        <div className="cmd">git switch {applied.branch}</div>
+      </div>
+    );
+  }
+  const apply = async () => {
+    setBusy(true);
+    setError(undefined);
+    try {
+      setApplied((await api.applyRun(meta.id)).applied);
+    } catch (e) {
+      setError(e as Error);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="stack" style={{ gap: 8, fontSize: 13 }}>
+      <div className="btns" style={{ alignItems: "center" }}>
+        <button type="button" className="btn primary" onClick={apply} disabled={busy}>
+          {busy ? "Applying…" : "Apply to a branch"}
+        </button>
+        <span className="dim">
+          Commits the change and the acceptance tests to a new branch, <span className="mono">specloop/{meta.feature}-{meta.id.slice(0, 8)}</span>, at{" "}
+          <span className="mono">{meta.baseCommit?.slice(0, 7)}</span>. Your checkout and current branch aren't touched.
+        </span>
+      </div>
+      {error && (
+        <div className="tone-bad" role="alert">
+          {error.message}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
  * A run on existing code: the project's own tests at the base commit, the ones that already
  * failed there (and so aren't checked), and what the latest build broke.
  */
@@ -314,6 +365,7 @@ export function Outcome({ meta, view }: { meta: RunMeta; view: RunView }) {
   let body: ReactNode = null;
   let extra: ReactNode = null;
   let actions: ReactNode = null;
+  let after: ReactNode = null;
   switch (meta.state) {
     case "passed":
       headline = `All ${total} clauses pass after ${plural(builds, "build")}`;
@@ -323,7 +375,7 @@ export function Outcome({ meta, view }: { meta: RunMeta; view: RunView }) {
             vacuous.length
               ? `${vacuous.join(", ")} already passed before the feature, so ${vacuous.length === 1 ? "its test" : "their tests"} may not check the new behaviour.`
               : "",
-            `The patch applies with git apply at ${commit ?? "the base commit"}.`,
+            `Apply it to a new branch, or download the patch for git apply at ${commit ?? "the base commit"}.`,
           ]
             .filter(Boolean)
             .join(" ")
@@ -333,6 +385,7 @@ export function Outcome({ meta, view }: { meta: RunMeta; view: RunView }) {
           : `The tests for ${vacuous.join(", ")} passed before any code existed, so they don't check anything. Worth tightening before you trust those clauses.`
         : "Every hidden test failed before any code existed, so each pass means something.";
       actions = codeLink;
+      if (onProject && meta.baseCommit) after = <ApplyToBranch meta={meta} />;
       break;
     case "failed":
       headline = `${passed} / ${total} clauses after ${builds}${limit ? ` of ${limit}` : ""} builds`;
@@ -434,6 +487,7 @@ export function Outcome({ meta, view }: { meta: RunMeta; view: RunView }) {
       {extra}
       {body && <div className="body">{body}</div>}
       {actions && <div className="btns">{actions}</div>}
+      {after}
     </section>
   );
 }
