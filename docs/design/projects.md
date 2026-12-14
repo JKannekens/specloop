@@ -1,6 +1,7 @@
 # Design: projects
 
-Status: phases 1 and 2 are built. Phase 3 is a proposal. The server README documents
+Status: phases 1 and 2 are built. Phase 3 is a proposal, designed in
+[existing-code.md](existing-code.md). The server README documents
 [projects as built](../../apps/server/README.md#projects).
 
 ## Why
@@ -33,8 +34,8 @@ the API before the UI is built on it.
    This changes the prompts, so measure it with the eval set before and after.
 3. **Build on existing code.** The builder starts from the project's code instead of an empty
    `src/`, and verify runs the project's whole test suite to catch regressions. This changes
-   the agents, the sandbox and what a run produces (a diff instead of a folder). It needs its
-   own design.
+   the agents, the sandbox and what a run produces (a diff instead of a folder). Its own design:
+   [existing-code.md](existing-code.md).
 
 ## Phase 1
 
@@ -210,7 +211,7 @@ Not in phase 2:
 
 - Verifying the constitution. Verify still checks spec clauses only. Whether the code follows the
   constitution is only measured by the eval set, for its own two rules.
-- Other project context, such as existing code: phase 3.
+- Other project context, such as existing code: [phase 3](existing-code.md).
 
 ## Open questions
 
