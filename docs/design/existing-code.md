@@ -1,7 +1,7 @@
 # Design: build on existing code (projects phase 3)
 
-Status: 3a is built: a run can start from a project's code and produces a patch. 3b (apply to a
-branch) and the later phases aren't. This is phase 3 of [projects](projects.md#phases). Where the
+Status: 3a and 3b are built: a run can start from a project's code, produces a patch, and a passed
+run can be applied to a new branch. The later phases aren't. This is phase 3 of [projects](projects.md#phases). Where the
 build differs from the proposal, this document now describes the build.
 
 ## Why
@@ -251,17 +251,29 @@ lists them.
 
 ### Applying a run (phase 3b)
 
-`POST /runs/:id/apply`, or **Apply to a branch** on a passed run in the dashboard:
+`POST /runs/:id/apply`, or **Apply to a branch** on a passed run in the dashboard, commits the
+run's patch with the acceptance tests (`/runs/:id/patch?tests=1`) as a new branch,
+`specloop/<feature-id>-<run8>`, whose parent is the base commit. It works on git's objects only:
 
-1. `git worktree add -b specloop/<feature-id>-<run8> <temp> <baseCommit>` in the project's repo.
-2. Write the changes and the acceptance tests there, and commit:
-   `specloop: <feature-id> (run <id>)`.
-3. `git worktree remove <temp>`.
+1. `git read-tree <baseCommit>` into a temporary index (`GIT_INDEX_FILE`).
+2. `git apply --cached` the patch to that index, with `--directory=<folder>` when the project is a
+   folder inside the repository.
+3. `git write-tree`, then `git commit-tree -p <baseCommit>` with the message
+   `specloop: <feature-id> (run <run8>)`, a line on the result, and a `Generated-by: specloop run <id>`
+   trailer.
+4. `git update-ref refs/heads/<branch> <commit> ""`: the empty old value creates the branch only
+   if it doesn't exist yet.
 
-- **Your checkout isn't touched:** not your working tree, your current branch or your uncommitted
-  work. You merge the branch, or open a PR from it.
-- **When it refuses:** if the run didn't pass, the branch already exists, or the base commit is
-  gone.
+The proposal used a temporary `git worktree` and `git commit`. Plumbing does the same without
+checking out the project, and the repository's hooks (a pre-commit hook that lints, for example)
+don't run on specloop's commit. The run records the branch and commit in `applied`.
+
+- **Your checkout isn't touched:** not your working tree, your index, your current branch or your
+  uncommitted work. You merge the branch, or open a PR from it.
+- **Who the commit is from:** your repository's own git identity (`user.name`, `user.email`), as
+  you decided to apply. Without one, apply refuses and says so.
+- **When it refuses (409):** the run didn't pass or didn't build on the project's code, it's
+  already applied, the branch already exists, or the base commit is gone.
 - **No path from the request:** the API still never accepts a path. Apply writes only to a
   registered project's repository, and only to a new branch.
 - **The acceptance tests stay.** Once applied, they're part of the project's suite, so later
@@ -324,8 +336,8 @@ the expectation.
    - `contracts/` and `data-model.md` in the prompts, and the validator warnings
 
    The output is a patch you apply yourself.
-2. **3b: apply to a branch.** `POST /runs/:id/apply` and the button, with the acceptance tests
-   added to the project.
+2. **3b: apply to a branch** (built). `POST /runs/:id/apply` and the button, with the acceptance
+   tests added to the project.
 3. **Later:**
    - existing tests that change on purpose (open question 1)
    - adding dependencies
@@ -374,8 +386,8 @@ needs its own cases. Each of the 15 current cases starts empty.
 4. **Private registries.** `.npmrc` stays out of the snapshot because it can hold tokens, so a
    project that installs from a private registry can't install in 3a. This needs a way to pass
    registry credentials to the install container only.
-5. **Who the commit is from (3b).** Recommended: your repository's own git identity, because you
-   decide to apply. The commit message and a `Generated-by: specloop run <id>` trailer say
+5. **Who the commit is from (3b).** Decided and built: your repository's own git identity, because
+   you decide to apply. The commit message and a `Generated-by: specloop run <id>` trailer say
    specloop wrote it.
 6. **Large suites.** Running the whole suite after every build is the simplest and the safest.
    For suites that take minutes, `vitest related <changed files>` can run only the tests that

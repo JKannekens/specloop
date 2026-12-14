@@ -152,8 +152,14 @@ By default a run starts from an empty `src/`, which suits a new, self-contained 
 5. **Verify.** A build passes when every clause passes, no test that passed at the commit fails
    (a regression), and the project typechecks (if it did at the commit).
 6. **The result** is a patch against the commit: `GET /runs/:id/patch`, or **Download patch** on
-   the run page. Apply it with `git apply` on a branch at that commit. `?tests=1` also adds the
-   feature's acceptance tests to the project, so later runs check them as regressions.
+   the run page, for `git apply` at that commit. `?tests=1` also adds the feature's acceptance
+   tests to the project, so later runs check them as regressions.
+7. **Apply to a branch.** On a passed run, `POST /runs/:id/apply` (or **Apply to a branch**)
+   commits that patch with the acceptance tests to a new branch, `specloop/<feature>-<run8>`, at
+   the run's commit. Nothing is checked out: your working tree, current branch and uncommitted
+   work stay as they are, and your git hooks don't run. The commit is from your repository's git
+   identity, with a `Generated-by: specloop run <id>` trailer. Merge the branch or open a pull
+   request from it.
 
 Project mode needs `root` to be in a git repository with a commit, and the `typescript-vitest`
 toolchain. In Docker it uses `node:<major>-bookworm-slim`; the local sandbox installs and runs on
@@ -194,6 +200,7 @@ The eval cases work as a project too:
 | GET    | `/runs/:id/files`                  | The run's saved files: `[{ stage, iteration, files }]`           |
 | GET    | `/runs/:id/files/:stage/:iteration/*` | One saved file as plain text, e.g. `/runs/:id/files/src/2/src/index.ts` |
 | GET    | `/runs/:id/patch`                  | A run on existing code: its change as a patch against `baseCommit`, for `git apply`. `?tests=1` adds the acceptance tests. `404` for other runs |
+| POST   | `/runs/:id/apply`                  | A passed run on existing code: commit the change and the acceptance tests to a new branch at `baseCommit` → `201` and the run, with `applied`. `409` with the reason when it can't (not passed, already applied, the branch exists, the commit is gone) |
 | GET    | `/queue`                           | `{ "pausedUntil": <ms> }` while claude-code runs wait for the plan's limit to reset, else `{}` |
 | POST   | `/queue/resume`                    | Start the waiting claude-code runs now, without waiting for the reset |
 
@@ -215,7 +222,7 @@ the limit resets, and a queued run held back by the limit has `waitingUntil` (se
 A run on existing code has `code: "project"`, `baseCommit`, and `dirty` (the project had
 uncommitted changes, which the run left out). Its `result` adds `regressions` (tests that passed
 at the commit and failed at the last verify) and `changed` (files the patch adds, changes or
-deletes).
+deletes). Once applied, `applied` holds `branch`, `commit` and `at` (ms).
 
 `limits` holds the run's build limit and token budget (`{ iterations, tokens }`), taken from its
 project's settings when the run is created. `constitution` is the path of the constitution both agents
