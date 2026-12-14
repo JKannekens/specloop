@@ -1,0 +1,191 @@
+import { execFileSync } from "node:child_process";
+import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  DockerExecutor,
+  headCommit,
+  hasUncommittedChanges,
+  installPlan,
+  linkDeps,
+  makePatch,
+  matchesAny,
+  prepareDeps,
+  snapshotCommit,
+  Workspace,
+  type Installer,
+} from "../src/index.js";
+
+const temps: string[] = [];
+afterEach(async () => {
+  await Promise.all(temps.splice(0).map((d) => rm(d, { recursive: true, force: true })));
+});
+const temp = async () => {
+  const d = await mkdtemp(join(tmpdir(), "specloop-project-test-"));
+  temps.push(d);
+  return d;
+};
+const put = async (root: string, files: Record<string, string>) => {
+  for (const [p, c] of Object.entries(files)) {
+    await mkdir(dirname(join(root, p)), { recursive: true });
+    await writeFile(join(root, p), c);
+  }
+};
+const sh = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" });
+
+/** A git repository with one commit. */
+async function repo(files: Record<string, string>): Promise<string> {
+  const root = await temp();
+  await put(root, files);
+  sh(root, "init", "-q", "-b", "main");
+  sh(root, "add", "-A");
+  sh(root, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "base");
+  return root;
+}
+
+describe("matchesAny", () => {
+  it("follows .gitignore's rules for names, folders and anchored paths", () => {
+    const cases: [string, string, boolean][] = [
+      ["*.pem", "a/b/key.pem", true],
+      ["*.pem", "key.pem.txt", false],
+      [".env*", "app/.env.local", true],
+      [".github/", ".github/workflows/ci.yml", true],
+      [".github/", "x/.github/a", true],
+      ["/.github/", "x/.github/a", false],
+      ["**/package.json", "package.json", true],
+      ["**/package.json", "packages/a/package.json", true],
+      ["**/tsconfig*.json", "tsconfig.base.json", true],
+      ["src/legacy/**", "src/legacy/a/b.ts", true],
+      ["src/legacy/**", "src/x.ts", false],
+      ["tests/acceptance", "tests/acceptance/f/US1-AS1.test.ts", true],
+      ["{a,b}.ts", "x/b.ts", true],
+      ["file[0-9].ts", "file3.ts", true],
+    ];
+    for (const [glob, path, want] of cases) expect([glob, path, matchesAny(path, [glob])]).toEqual([glob, path, want]);
+  });
+});
+
+describe("snapshotCommit", () => {
+  it("writes the tracked files at a commit, without secrets or uncommitted changes", async () => {
+    const root = await repo({
+      "package.json": "{}",
+      "src/a.ts": "export const a = 1;\n",
+      ".env": "TOKEN=x",
+      "certs/dev.pem": "x",
+      "fixtures/big.json": "{}",
+    });
+    const commit = await headCommit(root);
+    expect(await hasUncommittedChanges(root)).toBe(false);
+    await writeFile(join(root, "src/a.ts"), "export const a = 2;\n");
+    await writeFile(join(root, "untracked.ts"), "x");
+    expect(await hasUncommittedChanges(root)).toBe(true);
+
+    const dest = await temp();
+    const files = await snapshotCommit(root, commit, dest, ["fixtures/"]);
+    expect(files).toEqual(["package.json", "src/a.ts"]);
+    expect(await readFile(join(dest, "src/a.ts"), "utf8")).toBe("export const a = 1;\n");
+  });
+
+  it("writes only the project's folder when it is inside the repository", async () => {
+    const root = await repo({ "apps/web/package.json": "{}", "apps/web/src/x.ts": "x", "other/y.ts": "y" });
+    const dest = await temp();
+    const files = await snapshotCommit(join(root, "apps/web"), await headCommit(root), dest);
+    expect(files).toEqual(["package.json", "src/x.ts"]);
+  });
+
+  it("says when the folder isn't a git repository", async () => {
+    await expect(headCommit(await temp())).rejects.toThrow(/git rev-parse HEAD failed/);
+  });
+});
+
+describe("makePatch", () => {
+  it("makes a patch that git apply accepts at the base commit", async () => {
+    const root = await repo({ "src/a.ts": "export const a = 1;\n", "src/old.ts": "old\n", "README.md": "hi\n" });
+    const base = await temp();
+    await snapshotCommit(root, await headCommit(root), base);
+    const patch = await makePatch(base, { "src/a.ts": "export const a = 2;\n", "src/new.ts": "export const n = 0;\n" }, ["src/old.ts"]);
+    expect(patch).toContain("diff --git a/src/a.ts b/src/a.ts");
+    expect(patch).toContain("+export const a = 2;");
+    expect(patch).toContain("--- /dev/null\n+++ b/src/new.ts");
+    expect(patch).toContain("+++ /dev/null");
+
+    execFileSync("git", ["apply", "-"], { cwd: root, input: patch });
+    expect(await readFile(join(root, "src/a.ts"), "utf8")).toBe("export const a = 2;\n");
+    expect(await readFile(join(root, "src/new.ts"), "utf8")).toBe("export const n = 0;\n");
+    await expect(stat(join(root, "src/old.ts"))).rejects.toThrow();
+  });
+});
+
+describe("dependencies", () => {
+  it("picks the install command from the lockfile", () => {
+    expect(installPlan(["package.json", "package-lock.json"])?.command).toBe("npm ci --no-audit --no-fund");
+    expect(installPlan(["package.json", "pnpm-lock.yaml"])?.command).toBe("corepack pnpm install --frozen-lockfile");
+    expect(installPlan(["package.json", "yarn.lock"])?.command).toBe("corepack yarn install --frozen-lockfile");
+    expect(installPlan(["package.json", "yarn.lock", ".yarnrc.yml"])?.command).toBe("corepack yarn install --immutable");
+    expect(installPlan(["README.md"])).toBeUndefined();
+    expect(() => installPlan(["package.json"])).toThrow(/no lockfile/);
+  });
+
+  it("installs once per lockfile, and links the cached node_modules into each workspace", async () => {
+    const snapshot = await temp();
+    const files = { "package.json": "{}", "package-lock.json": "{}", "packages/a/package.json": "{}", "src/x.ts": "x" };
+    await put(snapshot, files);
+    const cacheDir = await temp();
+    const calls: string[] = [];
+    // Stands in for npm ci: creates node_modules at the root and in one workspace package.
+    const install: Installer = async (dir, command) => {
+      calls.push(command);
+      await put(dir, { "node_modules/dep/index.js": "module.exports = 1;", "packages/a/node_modules/b/index.js": "b" });
+      return { code: 0, stdout: "", stderr: "", timedOut: false, durationMs: 1 };
+    };
+    const opts = { snapshotDir: snapshot, files: Object.keys(files), cacheDir, image: "node:22-bookworm-slim", install };
+    const first = await prepareDeps(opts);
+    expect(first).toMatchObject({ cached: false, paths: ["node_modules", "packages/a/node_modules"] });
+    const again = await prepareDeps(opts);
+    expect(again).toMatchObject({ cached: true, dir: first.dir, paths: first.paths });
+    expect(calls).toEqual(["npm ci --no-audit --no-fund"]);
+    // The snapshot itself is untouched.
+    await expect(stat(join(snapshot, "node_modules"))).rejects.toThrow();
+
+    // A different lockfile is a different entry.
+    await writeFile(join(snapshot, "package-lock.json"), '{"v":2}');
+    expect((await prepareDeps(opts)).dir).not.toBe(first.dir);
+
+    const ws = await temp();
+    await linkDeps(first, ws);
+    const linked = await stat(join(ws, "node_modules/dep/index.js"));
+    const cached = await stat(join(first.dir, "node_modules/dep/index.js"));
+    expect(linked.ino).toBe(cached.ino);
+    expect(await readFile(join(ws, "packages/a/node_modules/b/index.js"), "utf8")).toBe("b");
+  });
+
+  it("reports a failed install with its output", async () => {
+    const snapshot = await temp();
+    await put(snapshot, { "package.json": "{}", "package-lock.json": "{}" });
+    const install: Installer = async () => ({ code: 1, stdout: "", stderr: "npm ERR! 404 Not Found: left-pad", timedOut: false, durationMs: 1 });
+    await expect(prepareDeps({ snapshotDir: snapshot, files: ["package.json", "package-lock.json"], cacheDir: await temp(), image: "i", install })).rejects.toThrow(
+      /npm ci --no-audit --no-fund\) failed:\nnpm ERR! 404/,
+    );
+  });
+});
+
+describe("Workspace.delete", () => {
+  it("deletes a file and refuses paths outside the workspace", async () => {
+    const ws = Workspace.at(await temp());
+    await ws.write("src/a.ts", "a");
+    await ws.delete("src/a.ts");
+    expect(await ws.exists("src/a.ts")).toBe(false);
+    await expect(ws.delete("../x")).rejects.toThrow(/escapes/);
+  });
+});
+
+describe("DockerExecutor for a project's image", () => {
+  it("mounts the project's node_modules read-only and doesn't link the runner image's", () => {
+    const args = new DockerExecutor({ image: "node:22-bookworm-slim", linkDeps: false, readOnly: ["node_modules", "packages/a/node_modules"] }).buildArgs("/w", "npx vitest run", "n");
+    expect(args).toContain("/w/node_modules:/work/node_modules:ro");
+    expect(args).toContain("/w/packages/a/node_modules:/work/packages/a/node_modules:ro");
+    expect(args.at(-1)).toBe("npx vitest run");
+    expect(args).toContain("none");
+  });
+});

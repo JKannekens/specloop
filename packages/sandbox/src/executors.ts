@@ -111,6 +111,13 @@ export interface DockerOptions {
   dockerBin: string;
   /** uid:gid to run as inside the container. Defaults to the host user. */
   user: string;
+  /**
+   * Link the image's /deps/node_modules into the workspace before each command. True for the
+   * runner image; false for a project's own image, whose dependencies are in the workspace.
+   */
+  linkDeps: boolean;
+  /** Folders in the workspace, relative to it, mounted read-only: a project's node_modules folders. */
+  readOnly: string[];
 }
 
 export const DEFAULT_DOCKER: DockerOptions = {
@@ -121,6 +128,8 @@ export const DEFAULT_DOCKER: DockerOptions = {
   network: "none",
   dockerBin: "docker",
   user: hostUser(),
+  linkDeps: true,
+  readOnly: [],
 };
 
 /**
@@ -165,9 +174,10 @@ export class DockerExecutor implements Executor {
       "-e", "NO_COLOR=1",
       "-e", "HOME=/tmp",
       "-v", `${workdir}:/work:rw`,
+      ...o.readOnly.flatMap((p) => ["-v", `${workdir}/${p}:/work/${p}:ro`]),
       "-w", "/work",
       o.image,
-      "sh", "-c", `ln -sfn /deps/node_modules node_modules && ${command}`,
+      "sh", "-c", o.linkDeps ? `ln -sfn /deps/node_modules node_modules && ${command}` : command,
     ];
   }
 
