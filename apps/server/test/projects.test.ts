@@ -32,7 +32,27 @@ describe("loadProjects", () => {
     expect(p).toMatchObject({ id: "shop", name: "shop", root: join(dir, "shop"), specsDir: "specs" });
     expect(p!.settings).toEqual({ ...PACKAGE_DEFAULTS, tokenBudget: 500_000, maxIterations: 6, effort: "xhigh" });
     // The project beats the environment, which beats the package default.
-    expect(p!.sources).toEqual({ toolchain: "default", model: "default", effort: "project", maxIterations: "project", tokenBudget: "env" });
+    expect(p!.sources).toEqual({
+      toolchain: "default",
+      backend: "default",
+      model: "default",
+      effort: "project",
+      maxIterations: "project",
+      tokenBudget: "env",
+    });
+  });
+
+  it("runs projects on the API unless they or SPECLOOP_BACKEND choose Claude Code", async () => {
+    expect(PACKAGE_DEFAULTS.backend).toBe("api");
+    await write([
+      { id: "shop", root: "shop", settings: { backend: "claude-code" } },
+      { id: "plain", root: "shop" },
+    ]);
+    const [shop, plain] = loadProjects(opts);
+    expect([shop!.settings.backend, shop!.sources.backend]).toEqual(["claude-code", "project"]);
+    expect([plain!.settings.backend, plain!.sources.backend]).toEqual(["api", "default"]);
+    const [, fromEnv] = loadProjects({ ...opts, fromEnv: { backend: "claude-code" } });
+    expect([fromEnv!.settings.backend, fromEnv!.sources.backend]).toEqual(["claude-code", "env"]);
   });
 
   it("serves the eval cases as a project with no extra code", async () => {
@@ -53,6 +73,7 @@ describe("loadProjects", () => {
     ["a toolchain name that is an object property", [{ id: "shop", root: "shop", settings: { toolchain: "constructor" } }], /unknown toolchain "constructor"/],
     ["the per-response maxTokens as a setting", [{ id: "shop", root: "shop", settings: { maxTokens: 1000 } }], /Unrecognized key.*maxTokens/],
     ["an unknown effort", [{ id: "shop", root: "shop", settings: { effort: "extreme" } }], /settings\.effort/],
+    ["an unknown backend", [{ id: "shop", root: "shop", settings: { backend: "subscription" } }], /settings\.backend/],
     ["a zero iteration count", [{ id: "shop", root: "shop", settings: { maxIterations: 0 } }], /settings\.maxIterations/],
     ["no projects", [], /projects: Array must contain at least 1/],
   ])("fails at startup on %s", async (_name, projects, message) => {

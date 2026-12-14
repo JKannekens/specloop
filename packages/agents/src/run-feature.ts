@@ -11,13 +11,14 @@ import { Sandbox, type Executor } from "@specloop/sandbox";
 import { feedbackFor, runBuilder, runTestAgent, type FeatureContext } from "./agents.js";
 import { checkPassed } from "./tools.js";
 import type { LLM } from "./llm.js";
-import { Budget, type AgentStop } from "./loop.js";
+import { apiLoop, Budget, type AgentLoop, type AgentResult, type AgentStop, type Backend, type PlanUsageInfo, type RetryInfo } from "./loop.js";
 import { typescriptVitest, type Toolchain } from "./toolchain.js";
 
 export type AgentName = "test-agent" | "builder";
 
 export type RunEvent = { at: number } & (
-  | { type: "run-start"; targets: string[]; model: string; sandbox: string; limits: { iterations: number; tokens: number } }
+  /** `backend` is missing on runs recorded before there was a choice: they ran on the API. */
+  | { type: "run-start"; targets: string[]; model: string; backend?: Backend; sandbox: string; limits: { iterations: number; tokens: number } }
   | { type: "blocked"; issues: Issue[] }
   | { type: "agent-start"; agent: AgentName; iteration: number }
   /**
@@ -28,9 +29,14 @@ export type RunEvent = { at: number } & (
   | { type: "tool"; agent: AgentName; name: string; path?: string; ok: boolean; refused?: boolean; check?: string; passed?: boolean }
   /** Run token totals so far, after each model call. */
   | { type: "usage"; agent: AgentName; tokens: { input: number; output: number } }
+  /** Claude Code is retrying a model request, for example after a rate limit (claude-code backend). */
+  | ({ type: "retry"; agent: AgentName } & RetryInfo)
+  /** The Claude subscription's usage limit, as Claude Code reports it (claude-code backend). */
+  | ({ type: "plan-usage"; agent: AgentName } & PlanUsageInfo)
   /** A snapshot of tests/ or src/ went to onFiles. */
   | { type: "files"; stage: FileStage; iteration: number; paths: string[] }
-  | { type: "agent-end"; agent: AgentName; iteration: number; stop: AgentStop; turns: number; summary: string }
+  /** `listPriceUsd`: the attempt's tokens at API list prices (claude-code backend), not what was billed. */
+  | { type: "agent-end"; agent: AgentName; iteration: number; stop: AgentStop; turns: number; summary: string; listPriceUsd?: number }
   | { type: "tests-missing"; clauses: string[] }
   | { type: "vacuous-tests"; clauses: string[] }
   | { type: "tests-broken"; clauses: string[] }
@@ -38,7 +44,16 @@ export type RunEvent = { at: number } & (
   | { type: "run-end"; status: RunStatus; iterations: number; tokens: { input: number; output: number } }
 );
 
-export type RunStatus = "passed" | "failed" | "blocked" | "tests-incomplete" | "budget-exceeded" | "agent-stopped" | "stopped";
+/** "rate-limited": the Claude subscription's usage limit was reached (claude-code backend). */
+export type RunStatus =
+  | "passed"
+  | "failed"
+  | "blocked"
+  | "tests-incomplete"
+  | "budget-exceeded"
+  | "agent-stopped"
+  | "stopped"
+  | "rate-limited";
 
 export type FileStage = "tests" | "src";
 
@@ -69,8 +84,15 @@ export const RUN_DEFAULTS = {
   maxTokens: 3_000_000,
 } as const;
 
-export interface RunOptions {
-  llm: LLM;
+/** The model to run the agents with: an LLM for specloop's own loop, or a whole AgentLoop. */
+export type AgentChoice =
+  | { llm: LLM; loop?: never }
+  /** Runs each agent attempt, for example in Claude Code. */
+  | { loop: AgentLoop; llm?: never };
+
+export type RunOptions = AgentChoice & RunConfig;
+
+export interface RunConfig {
   executor: Executor;
   spec: ParsedSpec;
   plan: string;
@@ -155,6 +177,7 @@ export async function runFeature(opts: RunOptions): Promise<RunResult> {
   const maxIterations = opts.maxIterations ?? RUN_DEFAULTS.maxIterations;
   const kinds = opts.targetKinds ?? ["acceptance"];
   const tokens = () => ({ input: budget.input, output: budget.output });
+  const loop = opts.loop ?? apiLoop(opts.llm);
 
   const issues = validate(opts.spec, opts.tasks);
   const targets = opts.spec.clauses.filter((c) => kinds.includes(c.kind));
@@ -176,7 +199,8 @@ export async function runFeature(opts: RunOptions): Promise<RunResult> {
   emit({
     type: "run-start",
     targets: targets.map((t) => t.id),
-    model: opts.llm.model,
+    model: loop.model,
+    backend: loop.backend,
     sandbox: opts.executor.kind,
     limits: { iterations: maxIterations, tokens: budget.maxTokens },
   });
@@ -200,7 +224,19 @@ export async function runFeature(opts: RunOptions): Promise<RunResult> {
           : {}),
       }),
     onModelCall: () => emit({ type: "usage", agent, tokens: tokens() }),
+    onRetry: (info: RetryInfo) => emit({ type: "retry", agent, ...info }),
+    onPlanUsage: (info: PlanUsageInfo) => emit({ type: "plan-usage", agent, ...info }),
   });
+  const agentEnd = (agent: AgentName, iteration: number, r: AgentResult) =>
+    emit({
+      type: "agent-end",
+      agent,
+      iteration,
+      stop: r.stop,
+      turns: r.turns,
+      summary: r.summary,
+      ...(r.listPriceUsd !== undefined ? { listPriceUsd: r.listPriceUsd } : {}),
+    });
   const signal = opts.signal ? { signal: opts.signal } : {};
   const aborted = () => opts.signal?.aborted ?? false;
 
@@ -236,11 +272,12 @@ export async function runFeature(opts: RunOptions): Promise<RunResult> {
   try {
     // 1. Hidden tests, written from the spec alone.
     emit({ type: "agent-start", agent: "test-agent", iteration: 1 });
-    const t = await runTestAgent({ llm: opts.llm, budget, sandbox: testSb, ctx, events: events("test-agent"), ...signal });
-    emit({ type: "agent-end", agent: "test-agent", iteration: 1, stop: t.stop, turns: t.turns, summary: t.summary });
+    const t = await runTestAgent({ loop, budget, sandbox: testSb, ctx, events: events("test-agent"), ...signal });
+    agentEnd("test-agent", 1, t);
     if (aborted()) return finish("stopped", 0);
     await snapshot("tests", 1, testSb);
     if (t.stop === "budget") return finish("budget-exceeded", 0);
+    if (t.stop === "rate-limited") return finish("rate-limited", 0);
     if (t.missing.length) {
       emit({ type: "tests-missing", clauses: t.missing });
       return finish("tests-incomplete", 0);
@@ -259,11 +296,12 @@ export async function runFeature(opts: RunOptions): Promise<RunResult> {
       }
       emit({ type: "agent-start", agent: "test-agent", iteration: attempt + 1 });
       const repair = broken.map((b) => `### ${toolchain.testFile(b.id)}\n${b.failures.join("\n")}`).join("\n\n");
-      const fix = await runTestAgent({ llm: opts.llm, budget, sandbox: testSb, ctx, repair, events: events("test-agent"), ...signal });
-      emit({ type: "agent-end", agent: "test-agent", iteration: attempt + 1, stop: fix.stop, turns: fix.turns, summary: fix.summary });
+      const fix = await runTestAgent({ loop, budget, sandbox: testSb, ctx, repair, events: events("test-agent"), ...signal });
+      agentEnd("test-agent", attempt + 1, fix);
       if (aborted()) return finish("stopped", 0);
       await snapshot("tests", attempt + 1, testSb);
       if (fix.stop === "budget") return finish("budget-exceeded", 0);
+      if (fix.stop === "rate-limited") return finish("rate-limited", 0);
       red = await verify(opts.executor, toolchain, undefined, testSb, targets);
     }
     vacuous = red.results.filter((r) => r.status === "passed").map((r) => r.id);
@@ -277,7 +315,7 @@ export async function runFeature(opts: RunOptions): Promise<RunResult> {
       iteration = i;
       emit({ type: "agent-start", agent: "builder", iteration: i });
       const b = await runBuilder({
-        llm: opts.llm,
+        loop,
         budget,
         sandbox: buildSb,
         ctx,
@@ -286,10 +324,12 @@ export async function runFeature(opts: RunOptions): Promise<RunResult> {
         events: events("builder"),
         ...signal,
       });
-      emit({ type: "agent-end", agent: "builder", iteration: i, stop: b.stop, turns: b.turns, summary: b.summary });
+      agentEnd("builder", i, b);
       if (aborted()) return finish("stopped", i, { vacuous });
       await snapshot("src", i, buildSb);
       if (b.stop === "refusal") return finish("agent-stopped", i, { vacuous });
+      // The build may be half done, so it isn't verified. The last verify's results are kept.
+      if (b.stop === "rate-limited") return finish("rate-limited", i, { ...(verification ? { verification } : {}), vacuous });
 
       verification = await verify(opts.executor, toolchain, buildSb, testSb, targets);
       emit({ type: "verify", iteration: i, summary: verification });

@@ -1,8 +1,7 @@
 import type { Clause, ClauseResult, ParsedSpec, Task } from "@specloop/core";
 import type { Sandbox } from "@specloop/sandbox";
 import { renderClause, renderSpec, renderTasks } from "./context.js";
-import type { LLM } from "./llm.js";
-import { runAgent, type AgentEvents, type AgentResult, type Budget } from "./loop.js";
+import type { AgentEvents, AgentLoop, AgentResult, Budget } from "./loop.js";
 import type { Toolchain } from "./toolchain.js";
 import { checkTool, fileTools, finishTool } from "./tools.js";
 
@@ -74,7 +73,8 @@ export interface FeatureContext {
 }
 
 export async function runTestAgent(args: {
-  llm: LLM;
+  /** Runs the agent: the API backend or Claude Code. */
+  loop: AgentLoop;
   budget: Budget;
   sandbox: Sandbox;
   ctx: FeatureContext;
@@ -105,8 +105,7 @@ export async function runTestAgent(args: {
     ctx.plan,
   ].join("\n");
 
-  const result = await runAgent({
-    llm: args.llm,
+  const result = await args.loop.run({
     budget: args.budget,
     system: testAgentSystem(ctx.toolchain, ctx.constitution),
     prompt,
@@ -140,7 +139,8 @@ export function feedbackFor(failed: ClauseResult[], clauses: Clause[]): string {
 }
 
 export async function runBuilder(args: {
-  llm: LLM;
+  /** Runs the agent: the API backend or Claude Code. */
+  loop: AgentLoop;
   budget: Budget;
   sandbox: Sandbox;
   ctx: FeatureContext;
@@ -175,8 +175,7 @@ export async function runBuilder(args: {
           ctx.plan,
         ].join("\n");
 
-  return runAgent({
-    llm: args.llm,
+  return args.loop.run({
     budget: args.budget,
     system: builderSystem(ctx.toolchain, ctx.constitution),
     prompt,

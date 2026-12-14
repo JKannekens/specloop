@@ -175,8 +175,8 @@ describe("project settings", () => {
       id: "shop",
       name: "Shop",
       specsDir: "specs",
-      settings: { toolchain: "typescript-vitest", model: "claude-opus-5-5", effort: "xhigh", maxIterations: 6, tokenBudget: 500_000 },
-      sources: { toolchain: "default", model: "default", effort: "project", maxIterations: "project", tokenBudget: "env" },
+      settings: { toolchain: "typescript-vitest", backend: "claude-code", model: "claude-opus-5-5", effort: "xhigh", maxIterations: 6, tokenBudget: 500_000 },
+      sources: { toolchain: "default", backend: "env", model: "default", effort: "project", maxIterations: "project", tokenBudget: "env" },
       constitution: null,
       features: 2,
     } satisfies ProjectDetail;
@@ -184,6 +184,7 @@ describe("project settings", () => {
     expect(html).toContain("Model default claude-opus-5-5");
     expect(html).toContain("Effort set for this project xhigh");
     expect(html).toContain("Token budget from SPECLOOP_MAX_TOKENS 500,000");
+    expect(html).toContain("Runs on from SPECLOOP_BACKEND Claude Code · subscription");
     // A server without `sources` still shows the values.
     const { sources: _s, ...old } = p;
     expect(text(renderToStaticMarkup(<SettingsList p={old} />))).toContain("Effort xhigh");

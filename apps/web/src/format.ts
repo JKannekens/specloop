@@ -42,4 +42,10 @@ export function clauseSentence(c: Clause): string {
   return c.gwt ? `Given ${c.gwt.given}, when ${c.gwt.when}, then ${c.gwt.then}` : c.text;
 }
 
+/** A clock time today, for when a limit resets: "15:00". */
+export const timeOfDay = (ms: number) => new Date(ms).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+
+/** A share Claude Code reports either as 0–1 or as 0–100, as a whole percentage: "80%". */
+export const percent = (share: number) => `${Math.round(share <= 1 ? share * 100 : share)}%`;
+
 export const plural = (n: number, one: string, many = `${one}s`) => `${num(n)} ${n === 1 ? one : many}`;

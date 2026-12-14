@@ -14,6 +14,7 @@ export type RunState = "queued" | "running" | "interrupted" | "crashed" | RunSta
 
 export const FINAL_STATES: ReadonlySet<RunState> = new Set<RunState>([
   "interrupted", "crashed", "passed", "failed", "blocked", "tests-incomplete", "budget-exceeded", "agent-stopped", "stopped",
+  "rate-limited",
 ]);
 
 export const isFinal = (state: RunState) => FINAL_STATES.has(state);
@@ -24,6 +25,8 @@ export interface RunMeta {
   feature: string;
   mode: RunMode;
   model?: string;
+  /** Which agent loop ran the agents. Missing on demo runs and older runs, which ran on the API. */
+  backend?: "api" | "claude-code";
   state: RunState;
   createdAt: number;
   limits?: { iterations: number; tokens: number };
@@ -46,6 +49,8 @@ export type StoredEvent = RunEvent & { seq: number };
 
 export interface RunSettings {
   toolchain: string;
+  /** "api" or "claude-code". Missing from servers older than the claude-code backend. */
+  backend?: string;
   model: string;
   effort: string;
   maxIterations: number;
@@ -69,7 +74,7 @@ export interface ProjectDetail {
   specsDir: string;
   settings: RunSettings;
   /** Missing from servers older than the dashboard. */
-  sources?: Record<keyof RunSettings, SettingSource>;
+  sources?: Partial<Record<keyof RunSettings, SettingSource>>;
   constitution: string | null;
   features: number;
 }

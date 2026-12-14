@@ -31,13 +31,50 @@ export class Budget {
   }
 }
 
-export type AgentStop = "finished" | "end_turn" | "max_turns" | "budget" | "refusal" | "max_tokens" | "stopped";
+/**
+ * Why an agent attempt ended. "rate-limited": the Claude subscription's usage limit was reached
+ * (claude-code backend only).
+ */
+export type AgentStop =
+  | "finished"
+  | "end_turn"
+  | "max_turns"
+  | "budget"
+  | "refusal"
+  | "max_tokens"
+  | "stopped"
+  | "rate-limited";
 
 export interface AgentResult {
   stop: AgentStop;
   turns: number;
   summary: string;
   toolCalls: { name: string; ok: boolean }[];
+  /** When stop is "rate-limited": when the limit resets, in epoch milliseconds, if known. */
+  resetsAt?: number;
+  /**
+   * What the attempt's tokens would cost at API list prices, as Claude Code estimates it
+   * (claude-code backend only). Not what a subscription is billed.
+   */
+  listPriceUsd?: number;
+}
+
+/** Claude Code is retrying a model request (claude-code backend only). */
+export interface RetryInfo {
+  attempt: number;
+  maxRetries: number;
+  delayMs: number;
+  /** Claude Code's error category, for example "rate_limit" or "overloaded". */
+  error: string;
+}
+
+/** What Claude Code reports about the subscription's usage limit (claude-code backend only). */
+export interface PlanUsageInfo {
+  status: "allowed" | "allowed_warning" | "rejected";
+  /** When the limit window resets, in epoch milliseconds. */
+  resetsAt?: number;
+  /** Share of the window used, as Claude Code reports it. */
+  utilization?: number;
 }
 
 export interface AgentEvents {
@@ -47,14 +84,12 @@ export interface AgentEvents {
   onText?(text: string): void;
   /** After each model call, once its tokens are added to the budget. */
   onModelCall?(): void;
+  onRetry?(info: RetryInfo): void;
+  onPlanUsage?(info: PlanUsageInfo): void;
 }
 
-/**
- * The standard tool-use loop: call the model, run every tool it asks for, send results back,
- * repeat until it calls a finishing tool, stops on its own, or runs out of turns or budget.
- */
-export async function runAgent(args: {
-  llm: LLM;
+/** What one agent attempt needs, whichever backend runs it. */
+export interface AgentRunArgs {
   system: string;
   prompt: string;
   tools: Tool[];
@@ -63,7 +98,54 @@ export async function runAgent(args: {
   events?: AgentEvents;
   /** Stops the agent: an in-flight model call is aborted and no further tools run. */
   signal?: AbortSignal;
-}): Promise<AgentResult> {
+}
+
+/**
+ * Runs one agent attempt: the loop around the model, with the given tools. specloop's own loop
+ * over the Messages API (apiLoop) or Claude Code (ClaudeCodeLoop). Both give the model exactly
+ * the tools passed in and report tool calls the same way, through callTool.
+ */
+export interface AgentLoop {
+  readonly backend: Backend;
+  readonly model: string;
+  run(args: AgentRunArgs): Promise<AgentResult>;
+}
+
+/** Which agent loop runs the agents: specloop's own over the Messages API, or Claude Code. */
+export type Backend = "api" | "claude-code";
+
+export const BACKENDS = ["api", "claude-code"] as const satisfies readonly Backend[];
+
+/** specloop's own tool loop over an LLM: the Messages API, or a scripted model in tests. */
+export function apiLoop(llm: LLM): AgentLoop {
+  return {
+    backend: "api",
+    model: llm.model,
+    run: (args) => runAgent({ llm, ...args }),
+  };
+}
+
+export interface ToolOutcome {
+  content: string;
+  isError: boolean;
+  /** The call broke the agent's rules (ToolRefused), rather than just going wrong. */
+  refused: boolean;
+}
+
+/** Runs one tool call. A thrown error becomes an error result the model reads; nothing escapes. */
+export async function callTool(tool: Tool, input: Record<string, unknown>): Promise<ToolOutcome> {
+  try {
+    return { content: await tool.run(input), isError: false, refused: false };
+  } catch (e) {
+    return { content: e instanceof Error ? e.message : String(e), isError: true, refused: e instanceof ToolRefused };
+  }
+}
+
+/**
+ * The standard tool-use loop: call the model, run every tool it asks for, send results back,
+ * repeat until it calls a finishing tool, stops on its own, or runs out of turns or budget.
+ */
+export async function runAgent(args: AgentRunArgs & { llm: LLM }): Promise<AgentResult> {
   const { llm, system, tools, budget, events } = args;
   const maxTurns = args.maxTurns ?? 40;
   const byName = new Map(tools.map((t) => [t.name, t]));
@@ -140,16 +222,10 @@ export async function runAgent(args: {
         content = `Unknown tool: ${use.name}`;
         isError = true;
       } else {
-        try {
-          content = await tool.run(input);
-          if (tool.finishes) {
-            finished = true;
-            if (typeof input.summary === "string") summary = input.summary;
-          }
-        } catch (e) {
-          content = e instanceof Error ? e.message : String(e);
-          isError = true;
-          refused = e instanceof ToolRefused;
+        ({ content, isError, refused } = await callTool(tool, input));
+        if (!isError && tool.finishes) {
+          finished = true;
+          if (typeof input.summary === "string") summary = input.summary;
         }
       }
       toolCalls.push({ name: use.name, ok: !isError });
