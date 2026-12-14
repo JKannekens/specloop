@@ -139,9 +139,11 @@ export class RunManager {
     } else if (mode === "claude" && !this.config.makeLLM && !(await claudeCredentialSource())) {
       throw new RunRequestError(`Claude mode: ${NO_CREDENTIALS_MESSAGE}`);
     }
-    // A run on existing code starts from the commit checked out now.
+    // A run on existing code starts from the commit checked out now. The built-in demo is a
+    // script for an empty src/, so it stays one.
+    const scriptedDemo = mode === "demo" && !this.config.makeLLM;
     let base: Pick<RunMeta, "code" | "baseCommit" | "dirty"> = {};
-    if (project.settings.code === "project" && !(isDemo && mode === "demo" && !this.config.makeLLM)) {
+    if (project.settings.code === "project" && !scriptedDemo) {
       try {
         base = { code: "project", baseCommit: await headCommit(project.root), dirty: await hasUncommittedChanges(project.root) };
       } catch (e) {

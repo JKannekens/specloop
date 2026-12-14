@@ -128,6 +128,52 @@ constitution when it is created, so an edit doesn't change a run that is already
 records the path in its `constitution` field. The whole file goes into every model call, so a long
 constitution adds to every call's input tokens (the system prompt is cached between turns).
 
+### Building on existing code
+
+By default a run starts from an empty `src/`, which suits a new, self-contained module. With
+`"code": "project"`, a run builds on the project's code instead ([design](../../docs/design/existing-code.md)):
+
+1. **The commit.** When the run is created it records the commit checked out in `root`
+   (`baseCommit`). It works on the files at that commit, never on your working tree, so uncommitted
+   changes aren't part of it (the run says so with `dirty: true`). `.env*`, `*.pem`, `*.key`,
+   `id_rsa*`, `id_ed25519*` and `.npmrc` are always left out.
+2. **Dependencies.** The project's dependencies are installed once per lockfile (`npm ci`,
+   `pnpm install --frozen-lockfile` or `yarn install`, by lockfile), in a container with network
+   access and no agent, and cached in `SPECLOOP_DEPS_DIR`. The agents' sandbox still has no
+   network and gets them read-only. A `package.json` without a lockfile blocks the run.
+3. **The project's tests at the commit.** The whole suite and typecheck run before the test
+   agent. Tests that already fail there (often ones that need a network or a database) aren't
+   checked later. If the suite can't run, the run is `blocked` before any model call.
+4. **The agents.** The test agent reads the project and writes only
+   `<acceptanceDir>/<feature>/`. The builder reads and changes the project, except the protected
+   paths: existing test files, the acceptance tests, `package.json` and lockfiles, vitest, vite
+   and tsconfig files, `.specify/`, `.github/`, the specs folder and the `protect` globs. Both
+   agents also get the feature's `contracts/` and `data-model.md`.
+5. **Verify.** A build passes when every clause passes, no test that passed at the commit fails
+   (a regression), and the project typechecks (if it did at the commit).
+6. **The result** is a patch against the commit: `GET /runs/:id/patch`, or **Download patch** on
+   the run page. Apply it with `git apply` on a branch at that commit. `?tests=1` also adds the
+   feature's acceptance tests to the project, so later runs check them as regressions.
+
+Project mode needs `root` to be in a git repository with a commit, and the `typescript-vitest`
+toolchain. In Docker it uses `node:<major>-bookworm-slim`; the local sandbox installs and runs on
+the host. Everything an agent reads goes to the model, so `"code": "project"` is also the decision
+to send it the project's files (except the ones left out).
+
+| Setting           | Sets                                                    | Default             |
+| ----------------- | ------------------------------------------------------- | ------------------- |
+| `code`            | `empty` (start from nothing) or `project` (start from the commit) | `empty` |
+| `acceptanceDir`   | where each feature's acceptance tests go, relative to `root` | `tests/acceptance` |
+| `checks`          | named commands the builder can run, e.g. `{ "lint": "npx eslint ." }` | `typecheck` (`npx tsc --noEmit -p .`, with a `tsconfig.json`) and `test` (`npx vitest run`) |
+| `exclude`         | globs left out of the run, besides the built-in list    | none                |
+| `protect`         | globs the builder can't change, besides the built-in list | none              |
+| `node`            | the Node major version in the sandbox                   | `auto`: `.nvmrc`, else 22 |
+| `suiteTimeoutSec` | how long one run of the whole suite may take            | 600                 |
+
+Checks run in the package the acceptance tests are in, with no network, so they call the tools
+directly rather than through pnpm or Yarn. Globs work like `.gitignore`: `fixtures/` matches that
+folder anywhere, `/fixtures/` only at the root.
+
 The eval cases work as a project too:
 `{ "id": "evals", "name": "Eval cases", "root": "evals", "specsDir": "cases" }`. Only `spec.md`,
 `plan.md` and `tasks.md` are read, so the hidden `reference/` folders are never served.
@@ -147,6 +193,7 @@ The eval cases work as a project too:
 | POST   | `/runs/:id/stop`                   | Stop a queued or running run → `202` and the run. `409` if it has already ended |
 | GET    | `/runs/:id/files`                  | The run's saved files: `[{ stage, iteration, files }]`           |
 | GET    | `/runs/:id/files/:stage/:iteration/*` | One saved file as plain text, e.g. `/runs/:id/files/src/2/src/index.ts` |
+| GET    | `/runs/:id/patch`                  | A run on existing code: its change as a patch against `baseCommit`, for `git apply`. `?tests=1` adds the acceptance tests. `404` for other runs |
 | GET    | `/queue`                           | `{ "pausedUntil": <ms> }` while claude-code runs wait for the plan's limit to reset, else `{}` |
 | POST   | `/queue/resume`                    | Start the waiting claude-code runs now, without waiting for the reset |
 
@@ -165,6 +212,11 @@ there was a choice don't have it. A `rate-limited` run has `resetsAt` (ms) when 
 the limit resets, and a queued run held back by the limit has `waitingUntil` (see
 [Claude Code backend](#claude-code-backend)).
 
+A run on existing code has `code: "project"`, `baseCommit`, and `dirty` (the project had
+uncommitted changes, which the run left out). Its `result` adds `regressions` (tests that passed
+at the commit and failed at the last verify) and `changed` (files the patch adds, changes or
+deletes).
+
 `limits` holds the run's build limit and token budget (`{ iterations, tokens }`), taken from its
 project's settings when the run is created. `constitution` is the path of the constitution both agents
 got, relative to the project's folder, or `null` when the project has none (missing on runs from
@@ -180,7 +232,9 @@ first. Its events and files up to that point are kept.
 
 A run saves a copy of `tests/` after each test-agent attempt (`stage: "tests"`) and of `src/`
 after each build (`stage: "src"`), so you can show the code each build wrote, diff builds, and
-show the hidden tests once the run is over. Files over 256 KB are left out. The builder never
+show the hidden tests once the run is over. Files over 256 KB are left out. On existing code, a
+build's copy holds only the files it added or changed, and the tests' copy only the feature's
+acceptance tests. The builder never
 sees `tests/`, and this API doesn't change that: the agents run inside the server, not through it.
 
 ### Streaming
@@ -206,6 +260,8 @@ Every event has `seq` (1, 2, 3, …), `at` (ms since epoch) and `type`:
 
 | type             | fields                                                              |
 | ---------------- | ------------------------------------------------------------------- |
+| `prepare`        | On existing code, before `run-start`. `step: "snapshot"` with `commit` and `files`, then `step: "dependencies"` with `cached`; both with `seconds` |
+| `baseline`       | On existing code: the project's suite at the commit. `passed`, `failed`, `failing` (names, at most 50), `typecheck?`, `seconds` |
 | `run-start`      | `targets` (clause IDs), `model`, `backend` (`api` \| `claude-code`; missing on older runs), `sandbox`, `limits` (`iterations`, `tokens`) |
 | `blocked`        | `issues` (why the spec can't run yet)                               |
 | `agent-start`    | `agent` (`test-agent` \| `builder`), `iteration`                    |
@@ -218,7 +274,7 @@ Every event has `seq` (1, 2, 3, …), `at` (ms since epoch) and `type`:
 | `vacuous-tests`  | `clauses`: tests that passed with no code at all                    |
 | `tests-missing`  | `clauses` with no test file                                         |
 | `tests-broken`   | `clauses` whose test files still don't load after repair            |
-| `verify`         | `iteration`, `summary.results[]` with `id`, `status`, `failures`    |
+| `verify`         | `iteration`, `summary.results[]` with `id`, `status`, `failures`. On existing code also `regressions[]` (`name`, `message`) and `typecheck?` |
 | `run-end`        | `status`, `iterations`, `tokens`                                    |
 
 TypeScript types: `RunEvent` from `@specloop/agents`, `RunMeta` and `StoredEvent` from
@@ -238,6 +294,7 @@ TypeScript types: `RunEvent` from `@specloop/agents`, `RunMeta` and `StoredEvent
 | `SPECLOOP_MAX_TOKENS`     | `3000000`                | Token budget per run, for projects that don't set `tokenBudget` |
 | `SPECLOOP_BACKEND`        | `api`                    | `api` or `claude-code`, for projects that don't set `backend` |
 | `SPECLOOP_CLAUDE_BIN`     | `claude`                 | The Claude Code binary, for the claude-code backend |
+| `SPECLOOP_DEPS_DIR`       | `.specloop/deps/`        | Installed dependencies of projects with `"code": "project"`, one entry per lockfile |
 | `ANTHROPIC_API_KEY`       |                          | Optional: overrides the `ant auth login` profile |
 | `ANTHROPIC_PROFILE`       | CLI's active profile     | Which `ant` profile to use               |
 
