@@ -18,6 +18,7 @@ code an agent writes actually satisfies that spec, clause by clause.
 - [x] **Step 5: eval set and published pass rates** (`evals`, [results](evals/RESULTS.md)): 45 of 45 runs on 15 features pass every hidden reference test, at a median $0.19 and 65 s per run
 - [x] **Claude Code backend, phase 1**: run the agents through Claude Code on a Claude subscription instead of API credit, without weakening their isolation. On a Pro subscription, `01-slugify` passed in one build and 41 s, using about 1% of the 5-hour window ([design](docs/design/claude-code-backend.md), [setup](apps/server/README.md#claude-code-backend))
 - [x] **Claude Code backend, phase 2**: the queue pauses until the plan's limit resets, and the evals can run on Claude Code (`--backend claude-code`; [first run](evals/RESULTS.md#claude-code-backend)) ([design](docs/design/claude-code-backend.md#phase-2))
+- [ ] **Projects, phase 3**: build on a project's existing code. The builder starts from the repo at a commit, verify also runs the project's own test suite to catch regressions, and a run produces a diff or a branch ([design](docs/design/existing-code.md))
 
 ## Try it
 
