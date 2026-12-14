@@ -343,7 +343,7 @@ the expectation.
    - adding dependencies
    - running only the tests related to the change on large suites
    - other toolchains: a `typescript-jest` toolchain is small; Python with pytest is its own piece
-     of work
+     of work. Designed, with new projects, in [any language, and new projects](stacks.md)
 
 ## Measuring it
 
