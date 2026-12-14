@@ -1,7 +1,8 @@
 import Fastify, { type FastifyInstance } from "fastify";
+import { findConstitution } from "@specloop/core";
 import { z } from "zod";
 import type { FeatureRepo } from "./features.js";
-import { constitutionPath, type ProjectRepo } from "./projects.js";
+import type { ProjectRepo } from "./projects.js";
 import { RunRequestError, type RunManager } from "./runner.js";
 import { FILE_STAGES, FINAL_STATES, type RunMeta, type RunStore, type StoredEvent } from "./store.js";
 
@@ -88,7 +89,8 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       name: p.name,
       specsDir: p.specsDir,
       settings: p.settings,
-      constitution: constitutionPath(p),
+      // The constitution both agents get, relative to the project's folder.
+      constitution: findConstitution(p.root)?.path ?? null,
       features: p.features.ids().length,
     };
   });

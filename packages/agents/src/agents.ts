@@ -6,7 +6,25 @@ import { runAgent, type AgentEvents, type AgentResult, type Budget } from "./loo
 import type { Toolchain } from "./toolchain.js";
 import { checkTool, fileTools, finishTool } from "./tools.js";
 
-export function testAgentSystem(toolchain: Toolchain): string {
+/**
+ * The project's constitution, appended to a system prompt with what the agent should do with it.
+ * Empty without one, so a project without a constitution gets the same prompts as before.
+ */
+function constitutionSection(constitution: string | undefined, use: string[]): string {
+  if (!constitution?.trim()) return "";
+  return [
+    "",
+    "",
+    "The project's constitution is below. Its rules apply to every feature in the project.",
+    ...use.map((u) => `- ${u}`),
+    "",
+    "<constitution>",
+    constitution.trim(),
+    "</constitution>",
+  ].join("\n");
+}
+
+export function testAgentSystem(toolchain: Toolchain, constitution?: string): string {
   const p = toolchain.prompts;
   return `You are the test author on a spec-driven team.
 You write executable acceptance tests from a specification, BEFORE any implementation exists.
@@ -20,10 +38,13 @@ Rules:
 - Test observable behaviour from the Given/When/Then, not implementation details.
 - Each test must fail against an empty implementation. No tests that pass trivially.
 - Cover the clause precisely: not weaker, not stricter than written.
-- When every clause has a test file, call finish.`;
+- When every clause has a test file, call finish.${constitutionSection(constitution, [
+    "Follow its rules for how tests are written, unless they conflict with the rules above.",
+    "Still test each clause exactly as written. A constitution rule is not a clause: don't add tests or assertions for it.",
+  ])}`;
 }
 
-export function builderSystem(toolchain: Toolchain): string {
+export function builderSystem(toolchain: Toolchain, constitution?: string): string {
   const p = toolchain.prompts;
   return `You are the builder on a spec-driven team.
 You implement a feature so that it satisfies every clause of its specification.
@@ -36,7 +57,10 @@ Rules:
 - ${p.runCheck}
 - Make sure every clause ID in the spec is handled. Re-read the Given/When/Then wording carefully.
 - When you receive failure feedback, fix the root cause; don't special-case the failing input.
-- When the code is complete and ${p.readyWhen}, call finish.`;
+- When the code is complete and ${p.readyWhen}, call finish.${constitutionSection(constitution, [
+    "Follow its rules in the code you write.",
+    "If a rule conflicts with the spec, the plan or the rules above, follow those instead and name the rule in your finish summary.",
+  ])}`;
 }
 
 export interface FeatureContext {
@@ -45,6 +69,8 @@ export interface FeatureContext {
   tasks: Task[];
   targets: Clause[];
   toolchain: Toolchain;
+  /** The project's constitution, for both agents' system prompts. */
+  constitution?: string;
 }
 
 export async function runTestAgent(args: {
@@ -82,7 +108,7 @@ export async function runTestAgent(args: {
   const result = await runAgent({
     llm: args.llm,
     budget: args.budget,
-    system: testAgentSystem(ctx.toolchain),
+    system: testAgentSystem(ctx.toolchain, ctx.constitution),
     prompt,
     tools: [
       ...fileTools(sandbox.workspace, { read: ["tests/"], write: ["tests/"] }),
@@ -152,7 +178,7 @@ export async function runBuilder(args: {
   return runAgent({
     llm: args.llm,
     budget: args.budget,
-    system: builderSystem(ctx.toolchain),
+    system: builderSystem(ctx.toolchain, ctx.constitution),
     prompt,
     tools: [
       ...fileTools(sandbox.workspace, { read: ["src/"], write: ["src/"] }),

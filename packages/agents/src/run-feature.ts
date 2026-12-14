@@ -70,6 +70,11 @@ export interface RunOptions {
   spec: ParsedSpec;
   plan: string;
   tasks?: ParsedTasks;
+  /**
+   * The project's constitution (Spec Kit's constitution.md): rules for every feature. Both
+   * agents get it in their system prompt. Without it, the prompts are the same as before.
+   */
+  constitution?: string;
   /** The project's language and test runner. Default: TypeScript with vitest. */
   toolchain?: Toolchain;
   /** Which clause kinds the hidden tests must cover. Default: acceptance scenarios. */
@@ -161,6 +166,7 @@ export async function runFeature(opts: RunOptions): Promise<RunResult> {
     tasks: opts.tasks ? linkTasks(opts.spec, opts.tasks) : [],
     targets,
     toolchain,
+    ...(opts.constitution ? { constitution: opts.constitution } : {}),
   };
   emit({
     type: "run-start",

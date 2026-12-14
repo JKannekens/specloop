@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { isAbsolute, relative, resolve, sep } from "node:path";
 import { CLAUDE_DEFAULTS, RUN_DEFAULTS, toolchains, typescriptVitest, type ClaudeOptions } from "@specloop/agents";
 import { z } from "zod";
 import { FeatureRepo, SAFE_ID } from "./features.js";
@@ -146,14 +146,6 @@ function build(entry: z.infer<typeof Entry>, opts: LoadOptions): Project {
 export function inside(parent: string, child: string): boolean {
   const rel = relative(parent, child);
   return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
-}
-
-/** Where Spec Kit keeps a project's constitution: the current location first, then the older one. */
-const CONSTITUTION_PATHS = [".specify/memory/constitution.md", "memory/constitution.md"];
-
-/** The project's constitution, relative to its root, or null when it has none. */
-export function constitutionPath(project: Project): string | null {
-  return CONSTITUTION_PATHS.find((f) => existsSync(join(project.root, f))) ?? null;
 }
 
 /** The registered projects, looked up by id only. */

@@ -4,10 +4,12 @@ import { parseSpec, parseTasks } from "@specloop/core";
 import { LocalExecutor } from "@specloop/sandbox";
 import { describe, expect, it } from "vitest";
 import {
+  builderSystem,
   demoFiles,
   runFeature,
   ScriptedLLM,
   slugifyDemo,
+  testAgentSystem,
   toolUse,
   typescriptVitest,
   type FileSnapshot,
@@ -229,6 +231,44 @@ describe("runFeature", () => {
     const tool = (name: string) => builder.tools.find((t) => t.name === name)!;
     expect(tool("run_check").input_schema).toMatchObject({ properties: { check: { enum: ["compile", "marker"] } } });
     expect(tool("finish").description).toBe("Call when the implementation is complete and compiles.");
+  });
+
+  it("gives both agents the project's constitution, and still no test source to the builder", async () => {
+    const constitution = "# Shop Constitution\n\n### I. No runtime dependencies\nImport only node: built-ins.\n";
+    const llm = scripted();
+    const result = await runFeature({
+      llm,
+      executor,
+      spec: parseSpec(ex("spec.md")),
+      plan: ex("plan.md"),
+      tasks: parseTasks(ex("tasks.md")),
+      constitution,
+    });
+    expect(result.status).toBe("passed");
+
+    const section = `<constitution>\n${constitution.trim()}\n</constitution>`;
+    const testAgent = llm.calls.filter((c) => /^You are the test author/.test(c.system));
+    const builder = llm.calls.filter((c) => /^You are the builder/.test(c.system));
+    expect(testAgent.length).toBeGreaterThan(0);
+    expect(builder.length).toBeGreaterThan(1); // the first build and the one after feedback
+    for (const c of [...testAgent, ...builder]) expect(c.system.endsWith(section)).toBe(true);
+    expect(testAgent[0]!.system).toBe(testAgentSystem(typescriptVitest, constitution));
+    expect(builder[0]!.system).toBe(builderSystem(typescriptVitest, constitution));
+    expect(testAgent[0]!.system).toContain("A constitution rule is not a clause");
+    expect(builder[0]!.system).toContain("If a rule conflicts with the spec, the plan or the rules above");
+    expect(builder.every((c) => !JSON.stringify(c.messages).includes("toBe(\\\"a-b\\\")"))).toBe(true);
+  });
+
+  it("keeps the prompts unchanged without a constitution", async () => {
+    const llm = scripted();
+    await runFeature({ llm, executor, spec: parseSpec(ex("spec.md")), plan: ex("plan.md") });
+    for (const c of llm.calls) expect(c.system).not.toContain("constitution");
+    for (const blank of [undefined, "", "  \n"]) {
+      expect(testAgentSystem(typescriptVitest, blank)).toBe(testAgentSystem(typescriptVitest));
+      expect(builderSystem(typescriptVitest, blank)).toBe(builderSystem(typescriptVitest));
+    }
+    expect(testAgentSystem(typescriptVitest)).toMatch(/When every clause has a test file, call finish\.$/);
+    expect(builderSystem(typescriptVitest)).toMatch(/call finish\.$/);
   });
 
   it("refuses to start when the spec has open clarifications", async () => {

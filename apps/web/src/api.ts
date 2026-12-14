@@ -27,6 +27,8 @@ export interface RunMeta {
   state: RunState;
   createdAt: number;
   limits?: { iterations: number; tokens: number };
+  /** The constitution both agents got, relative to the project's folder. Missing on older runs. */
+  constitution?: string | null;
   startedAt?: number;
   endedAt?: number;
   result?: {
