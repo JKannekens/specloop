@@ -15,9 +15,10 @@ pnpm --filter @specloop/server dev          # same, with reload
 `mode: "demo"` runs `002-slugify` in the `examples` project with a scripted model: no API key
 and no cost.
 The tests and builds run for real in a local sandbox; only the model's replies are scripted.
-The run covers everything a dashboard needs to show: tool calls the sandbox denies, a vacuous
-test, a failed first build, feedback, and a passing second build. A demo run takes about
-20 seconds (`SPECLOOP_DEMO_DELAY_MS` sets the pause per model call, default 800).
+The run covers everything a dashboard needs to show: tool calls the sandbox denies, a test
+that passes without code, a failed first build, feedback, and a passing second build. A demo
+run takes about 20 seconds (`SPECLOOP_DEMO_DELAY_MS` sets the pause per model call, default
+800).
 
 `mode: "claude"` uses Claude, with the project's model and effort. The server uses the same
 credentials as the `ant` CLI: sign in once with `ant auth login`, or set `ANTHROPIC_API_KEY`

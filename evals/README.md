@@ -44,7 +44,7 @@ pnpm --filter @specloop/evals check-cases --docker
 ```
 
 Check the harness (free): scripted models run through the real `runFeature` and grader, and an
-oracle, a do-nothing builder and vacuous tests must each score exactly as expected.
+oracle, a do-nothing builder and tests that pass without code must each score exactly as expected.
 
 ```bash
 pnpm --filter @specloop/evals selftest

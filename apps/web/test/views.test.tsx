@@ -74,7 +74,7 @@ describe("replay view", () => {
     const html = text(renderToStaticMarkup(<ReplayView meta={meta()} events={demoEvents} clauses={clauses} title="Slugify" at={null} setAt={() => {}} />));
     expect(html).toContain("✓ Passed in 2 builds");
     expect(html).toContain("All 3 clauses pass after 2 builds");
-    expect(html).toContain("US1-AS3 passes with no code. Worth tightening");
+    expect(text(html)).toContain("The test for US1-AS3 passed before any code existed, so it doesn't check anything. Worth tightening");
     const steps = demoEvents.filter(isStep).length;
     expect(html).toContain(`event ${steps} / ${steps}`);
     expect(html).toContain("8,400");
@@ -110,7 +110,7 @@ describe("outcomes", () => {
     expect(pipelineSteps(view, true).map((s) => `${s.label}: ${s.text}`)).toEqual([
       "Validate: ✓ Ready",
       "Hidden tests: ✓ 3 files, 2 turns",
-      "Red check: ! 1 vacuous test",
+      "Red check: ! 1 test passes without code",
       "Build #1: ✗ 2 / 3 passed",
       "Build #2: ✓ 3 / 3 passed",
     ]);
@@ -128,7 +128,7 @@ describe("runs list", () => {
     expect(html).toContain("All 3");
     expect(html).toContain("Active 2");
     expect(html).toContain("2 / 3"); // the running run, from its events
-    expect(html).toContain("3 / 3 · 1 vacuous");
+    expect(text(html)).toContain("3 / 3 1 test passes without code");
     expect(html).toContain("waiting");
   });
 });

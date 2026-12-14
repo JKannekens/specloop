@@ -191,7 +191,7 @@ export function deriveRun(events: readonly StoredEvent[]): RunView {
       case "vacuous-tests":
         vacuous = e.clauses;
         v.red = { state: "done", vacuous };
-        add(e, "system", `! red check: ${e.clauses.join(", ")} ${e.clauses.length === 1 ? "passes" : "pass"} with no code`, "warn");
+        add(e, "system", `! red check: ${e.clauses.join(", ")} ${e.clauses.length === 1 ? "passes" : "pass"} without code`, "warn");
         break;
       case "tests-broken":
         broken = e.clauses;

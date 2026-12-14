@@ -56,7 +56,7 @@ describe("deriveRun on a recorded demo run", () => {
       "verify #2 · 3/3 passed",
     ]);
     expect(v.timeline.filter((e) => e.kind === "refused")).toHaveLength(2);
-    expect(v.timeline.find((e) => e.text.startsWith("! red check"))?.text).toBe("! red check: US1-AS3 passes with no code");
+    expect(v.timeline.find((e) => e.text.startsWith("! red check"))?.text).toBe("! red check: US1-AS3 passes without code");
     expect(v.timeline.at(-1)).toMatchObject({ text: "run passed · 2 builds · 8,400 tokens", tone: "ok" });
   });
 
