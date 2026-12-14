@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { BACKENDS, type Backend } from "@specloop/agents";
 import { buildApp } from "./app.js";
 import { loadProjects, PACKAGE_DEFAULTS, ProjectRepo } from "./projects.js";
 import { RunManager } from "./runner.js";
@@ -17,7 +18,16 @@ function countFromEnv(name: string): number | undefined {
   return n;
 }
 
+/** SPECLOOP_BACKEND, checked: the agent loop for projects that don't choose one. */
+function backendFromEnv(): Backend | undefined {
+  const raw = env.SPECLOOP_BACKEND;
+  if (raw === undefined || raw === "") return undefined;
+  if (!(BACKENDS as readonly string[]).includes(raw)) throw new Error(`SPECLOOP_BACKEND must be one of ${BACKENDS.join(", ")}, got "${raw}"`);
+  return raw as Backend;
+}
+
 const maxIterations = countFromEnv("SPECLOOP_MAX_ITERATIONS");
+const backend = backendFromEnv();
 const tokenBudget = countFromEnv("SPECLOOP_MAX_TOKENS");
 const projectsFile = resolve(env.SPECLOOP_PROJECTS ?? join(repoRoot, ".specloop", "projects.json"));
 const projects = new ProjectRepo(
@@ -27,14 +37,24 @@ const projects = new ProjectRepo(
     baseDir: repoRoot,
     // Settings a project leaves out: the server's env vars, then the package defaults.
     defaults: PACKAGE_DEFAULTS,
-    fromEnv: { ...(maxIterations ? { maxIterations } : {}), ...(tokenBudget ? { tokenBudget } : {}) },
+    fromEnv: {
+      ...(maxIterations ? { maxIterations } : {}),
+      ...(tokenBudget ? { tokenBudget } : {}),
+      ...(backend ? { backend } : {}),
+    },
   }),
 );
+const port = Number(env.PORT ?? 4317);
+// Localhost only by default: this server starts agents that spend API credit and run code.
+const host = env.HOST ?? "127.0.0.1";
+
 const store = await RunStore.open(env.SPECLOOP_RUNS_DIR ?? join(repoRoot, ".specloop", "runs"));
 const runs = new RunManager(store, projects, {
   localDepsDir: join(repoRoot, "packages", "sandbox"),
   sandbox: env.SPECLOOP_SANDBOX === "local" ? "local" : "docker",
   demoDelayMs: Number(env.SPECLOOP_DEMO_DELAY_MS ?? 800),
+  claude: { bin: env.SPECLOOP_CLAUDE_BIN || "claude" },
+  loopbackOnly: ["127.0.0.1", "::1", "localhost"].includes(host),
 });
 
 const app = buildApp({
@@ -50,9 +70,6 @@ if (env.SPECLOOP_FEATURES_DIR && existsSync(projectsFile)) {
   app.log.warn(`SPECLOOP_FEATURES_DIR is ignored: projects come from ${projectsFile}`);
 }
 
-const port = Number(env.PORT ?? 4317);
-// Localhost only by default: this server starts agents that spend API credit and run code.
-const host = env.HOST ?? "127.0.0.1";
 await app.listen({ port, host });
 
 for (const sig of ["SIGINT", "SIGTERM"] as const) {

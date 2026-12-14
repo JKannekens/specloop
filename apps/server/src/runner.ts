@@ -1,11 +1,15 @@
 import { randomUUID } from "node:crypto";
 import {
+  apiLoop,
+  ClaudeCodeLoop,
+  claudeCodeStatus,
   ClaudeLLM,
   claudeCredentialSource,
   NO_CREDENTIALS_MESSAGE,
   runFeature,
   slugifyDemo,
   toolchains,
+  type AgentLoop,
   type LLM,
   type RunEvent,
 } from "@specloop/agents";
@@ -26,7 +30,22 @@ export interface RunnerConfig {
   demoDelayMs: number;
   /** Override model creation (tests). */
   makeLLM?: (mode: RunMode, project: Project, feature: Feature) => LLM;
+  /** Override the agent loop of claude-code runs (tests). */
+  makeClaudeCodeLoop?: (project: Project) => AgentLoop;
+  /** How to start Claude Code for the claude-code backend. Default: `claude` on PATH. */
+  claude?: { bin: string; binArgs?: string[]; env?: Record<string, string> };
+  /**
+   * Whether the server listens on loopback only. The claude-code backend runs on the user's own
+   * Claude subscription, which Anthropic's terms allow for personal use only, so it is refused
+   * on a server other people can reach. Default false.
+   */
+  loopbackOnly?: boolean;
 }
+
+/** Why the claude-code backend is refused on a server that listens beyond loopback. */
+export const NOT_LOOPBACK_MESSAGE =
+  "The claude-code backend runs on your own Claude subscription, which is for personal, local use. " +
+  "Start the server on 127.0.0.1 or ::1 only (HOST), or use the api backend.";
 
 /** The one feature demo mode has a scripted run for. */
 const DEMO = { project: DEFAULT_PROJECT_ID, feature: "002-slugify" };
@@ -37,7 +56,7 @@ interface QueuedRun {
   feature: Feature;
   /** Read when the run is created, so a later edit doesn't change a queued run. */
   constitution: Constitution | null;
-  llm: LLM;
+  loop: AgentLoop;
   /** Aborted by stop(), whether the run is still queued or already running. */
   stop: AbortController;
 }
@@ -67,17 +86,26 @@ export class RunManager {
     if (mode === "demo" && !isDemo && !this.config.makeLLM) {
       throw new RunRequestError(`Demo mode replays a scripted run of ${DEMO.feature} in project ${DEMO.project} only`);
     }
-    if (mode === "claude" && !this.config.makeLLM && !(await claudeCredentialSource())) {
+    const claudeCode = mode === "claude" && project.settings.backend === "claude-code";
+    if (claudeCode) {
+      if (!this.config.loopbackOnly) throw new RunRequestError(NOT_LOOPBACK_MESSAGE);
+      if (!this.config.makeClaudeCodeLoop) {
+        // Free: `claude --version` and `claude auth status`, no model call.
+        const status = await claudeCodeStatus(this.config.claude ?? {});
+        if (!status.ok) throw new RunRequestError(`Claude mode: ${status.message}`);
+      }
+    } else if (mode === "claude" && !this.config.makeLLM && !(await claudeCredentialSource())) {
       throw new RunRequestError(`Claude mode: ${NO_CREDENTIALS_MESSAGE}`);
     }
-    const llm = this.llmFor(mode, project, feature);
+    const loop = claudeCode ? this.claudeCodeLoop(project) : apiLoop(this.llmFor(mode, project, feature));
     const constitution = findConstitution(project.root);
     const meta = await this.store.create({
       id: randomUUID(),
       project: projectId,
       feature: featureId,
       mode,
-      model: llm.model,
+      model: loop.model,
+      ...(mode === "claude" ? { backend: loop.backend } : {}),
       limits: { iterations: project.settings.maxIterations, tokens: project.settings.tokenBudget },
       constitution: constitution?.path ?? null,
       state: "queued",
@@ -86,7 +114,7 @@ export class RunManager {
     const snapshot = structuredClone(meta); // the queued state, before the run mutates it
     const stop = new AbortController();
     this.stoppable.set(meta.id, stop);
-    this.queue.push({ meta, project, feature, constitution, llm, stop });
+    this.queue.push({ meta, project, feature, constitution, loop, stop });
     void this.pump();
     return snapshot;
   }
@@ -116,6 +144,11 @@ export class RunManager {
     return new ClaudeLLM({ model: project.settings.model, effort: project.settings.effort });
   }
 
+  private claudeCodeLoop(project: Project): AgentLoop {
+    if (this.config.makeClaudeCodeLoop) return this.config.makeClaudeCodeLoop(project);
+    return new ClaudeCodeLoop({ ...this.config.claude, model: project.settings.model, effort: project.settings.effort });
+  }
+
   private executorFor(mode: RunMode): Executor {
     if (mode === "demo" || this.config.sandbox === "local") return new LocalExecutor(this.config.localDepsDir);
     return new DockerExecutor();
@@ -131,7 +164,7 @@ export class RunManager {
     return this.active;
   }
 
-  private async execute({ meta, project, feature, constitution, llm, stop }: QueuedRun): Promise<void> {
+  private async execute({ meta, project, feature, constitution, loop, stop }: QueuedRun): Promise<void> {
     const { id } = meta;
     const { settings } = project;
     if (stop.signal.aborted) {
@@ -143,7 +176,7 @@ export class RunManager {
     await this.store.update(id, { state: "running", startedAt: Date.now() });
     try {
       const result = await runFeature({
-        llm,
+        loop,
         executor: this.executorFor(meta.mode),
         spec: feature.spec,
         plan: feature.plan,

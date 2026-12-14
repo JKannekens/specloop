@@ -1,7 +1,10 @@
 # Design: Claude Code backend
 
-Status: proposal. Nothing here is built. No model calls were made while writing it: the only
-checks run were `claude --version`, `claude --help` and `claude auth status`, which are free.
+Status: phase 1 is built and tested against a fake `claude`, with no model calls. The smoke run
+on a real subscription is still to do, and only with the user's approval (see [Phase 1](#phase-1)).
+The server README documents [the backend as built](../../apps/server/README.md#claude-code-backend).
+No model calls were made while writing this document either: the only checks run were
+`claude --version`, `claude --help` and `claude auth status`, which are free.
 
 ## Why
 
@@ -186,8 +189,11 @@ are never read)". So `--bare` can't run on a subscription. `--safe-mode` and `--
 the same job and keep the sign-in. Whether `--safe-mode` also drops a server passed with
 `--mcp-config` is one of the [open questions](#open-questions-for-the-smoke-run).
 
-**Environment.** specloop starts `claude` with a minimal environment: `PATH`, `HOME` (Claude Code
-needs it to find its sign-in), `USER` and the locale. It removes these on purpose:
+**Environment.** specloop starts `claude` with a minimal environment, built from an allow-list:
+`PATH`, `HOME` (Claude Code needs it to find its sign-in), `USER`, the locale, `TMPDIR`,
+`CLAUDE_CONFIG_DIR`, proxy settings and WSL's interop variables. It adds
+`DISABLE_AUTOUPDATER=1`, so a run never updates the binary it was checked against. These are left
+out on purpose, even when a caller passes them:
 
 - `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` and `ANTHROPIC_BASE_URL`. The docs say "In
   non-interactive mode (`-p`), the key is always used when present", so a key left in the
@@ -208,9 +214,13 @@ permission mode, model, skills, plugins and slash commands, and where the creden
   Nothing else.
 - `mcp_servers` is only `specloop`, with status `connected`.
 - `permissionMode` is `dontAsk`.
-- `apiKeySource` shows no API key, so the subscription login is in use.
-- `model` is the requested model.
-- `skills`, `plugins`, `agents` and `slash_commands` are empty.
+- `apiKeySource` is `"none"`. The CLI's own schema describes that value as "no API key in use -
+  e.g. claude.ai OAuth login, a bearer token, or a third-party cloud provider". specloop removes
+  bearer tokens and cloud providers from the environment, so here it means the subscription.
+- `apiProvider`, when reported, is `firstParty`.
+- `model` is the requested model, and `effort`, when reported, the requested effort.
+- `skills` and `plugins` are empty. Agents and slash commands aren't checked: without the Agent
+  tool and with slash commands off, they can't be used.
 
 If anything differs, specloop kills the process and the run fails with a clear message, for
 example `claude-code start check failed: tool Bash is available`. The check catches an option
@@ -316,7 +326,9 @@ How an attempt ends:
 | Exit without a `result`, `error_during_execution`, or a sign-in failure | The attempt throws, and the run ends `crashed` with the message, as an API error does today |
 
 After `finish`, Claude Code usually ends with one short reply. specloop gives it 60 seconds, then
-stops it. Stopping means SIGTERM to the process group, then SIGKILL after 5 seconds.
+stops it. Stopping means SIGTERM to the process group, then SIGKILL after 5 seconds. If Claude Code
+writes nothing for 10 minutes, specloop stops it and the attempt fails, so a hung process can't
+hold the queue.
 
 ### Tokens, usage and budget
 
@@ -529,8 +541,9 @@ Code:
 
 - `packages/agents/src/loop.ts`: the `AgentLoop` interface, `apiLoop(llm)` around `runAgent`, and
   `callTool` moved out of `runAgent`. `AgentStop` gains `rate-limited`.
-- `packages/agents/src/claude-code.ts` (new): `claudeCodeLoop`, with the tool server, the
-  process, the stream reader, the start check, the budget and the event mapping.
+- `packages/agents/src/claude-code.ts` (new): `ClaudeCodeLoop`, with the process, the stream
+  reader, the start check, the budget and the event mapping, and `claudeCodeStatus`, the free check
+  before queueing. `packages/agents/src/tool-server.ts` (new): the MCP endpoint.
 - `packages/agents/src/agents.ts` and `run-feature.ts`: take an `AgentLoop` instead of an `LLM`.
   `RunStatus` gains `rate-limited`. The new `retry` and `plan-usage` events.
 - `packages/agents/package.json`: `@modelcontextprotocol/sdk` for the MCP endpoint.
@@ -539,8 +552,9 @@ Code:
   loopback only.
 - `apps/web`: show the backend, `rate-limited`, `retry` and `plan-usage`. `stopText` must cover
   the new stop.
-- `evals`: a way to choose the backend, still behind `--approve-harness`. It is never used
-  without the user's approval.
+- `evals`: not changed. The eval harness's files are approved by hash (`--approve-harness`), so a
+  backend option for it waits until the smoke run shows the backend works. The smoke run doesn't
+  need it: the eval cases already work as a server project.
 - READMEs: installing and signing in to Claude Code in WSL, keeping usage credits off, and the
   personal-use rule.
 
@@ -560,8 +574,15 @@ Tests, all free:
 - Everything that exists keeps passing through `apiLoop`, unchanged.
 
 Then, **only with the user's approval**, one smoke run of `evals/cases/01-slugify` on the
-subscription. It uses plan usage, not API credit. It answers the open questions below and records
-how much of the 5-hour window one run uses.
+subscription, from the dashboard. It uses plan usage, not API credit. The eval cases as a project
+on this backend:
+
+```json
+{ "id": "evals", "name": "Eval cases", "root": "evals", "specsDir": "cases",
+  "settings": { "backend": "claude-code" } }
+```
+
+It answers the open questions below and records how much of the 5-hour window one run uses.
 
 Not in phase 1: the queue pausing until the reset (phase 2), any claude-code eval beyond the
 smoke run, choosing the backend per run, and running `claude` inside an OS sandbox or container.
@@ -573,7 +594,8 @@ smoke run, choosing the backend per run, and running `claude` inside an OS sandb
 2. With `--tools ""`, `--safe-mode` and `--restricted` together, does `init` list only the five
    specloop tools? Does `--safe-mode` drop the `--mcp-config` server? If it does, use
    `--restricted --setting-sources ""` without `--safe-mode`, and check that CLAUDE.md stays out.
-3. What does `apiKeySource` say on a subscription login?
+3. ~~What does `apiKeySource` say on a subscription login?~~ `"none"`, according to the CLI's own
+   schema (checked in the installed binary, for free). The smoke run confirms it.
 4. Does `claude -p` write `rate_limit_event` messages to `stream-json`, as the SDK does?
 5. Does one model response arrive as several `assistant` lines, and does `usage` repeat across
    them?

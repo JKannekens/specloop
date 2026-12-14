@@ -119,7 +119,7 @@ export function LiveView({
           </div>
           <div>
             <dt>mode</dt>
-            <dd>{meta.mode === "demo" ? "demo · scripted" : modelName(meta.model)}</dd>
+            <dd>{meta.mode === "demo" ? "demo · scripted" : `${modelName(meta.model)}${meta.backend === "claude-code" ? " · Claude Code" : ""}`}</dd>
           </div>
           {view.sandbox && (
             <div>

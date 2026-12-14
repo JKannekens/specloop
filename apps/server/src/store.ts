@@ -1,7 +1,7 @@
 import { EventEmitter } from "node:events";
 import { appendFile, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
-import type { FileSnapshot, FileStage, RunEvent, RunStatus } from "@specloop/agents";
+import type { Backend, FileSnapshot, FileStage, RunEvent, RunStatus } from "@specloop/agents";
 import { DEFAULT_PROJECT_ID, inside } from "./projects.js";
 
 export type RunMode = "demo" | "claude";
@@ -9,6 +9,7 @@ export type RunState = "queued" | "running" | "interrupted" | "crashed" | RunSta
 
 export const FINAL_STATES: ReadonlySet<RunState> = new Set([
   "interrupted", "crashed", "passed", "failed", "blocked", "tests-incomplete", "budget-exceeded", "agent-stopped", "stopped",
+  "rate-limited",
 ]);
 
 export const FILE_STAGES: readonly FileStage[] = ["tests", "src"];
@@ -26,6 +27,8 @@ export interface RunMeta {
   feature: string;
   mode: RunMode;
   model?: string;
+  /** Which agent loop ran the agents. Missing on demo runs and on runs from before the choice existed (API). */
+  backend?: Backend;
   state: RunState;
   createdAt: number;
   /** The run's build limit and token budget, from its project's settings. Missing on older runs. */

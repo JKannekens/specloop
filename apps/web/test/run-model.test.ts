@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { StoredEvent } from "../src/api.js";
+import { timeOfDay } from "../src/format.js";
 import { deriveRun, isStep, latestVerify } from "../src/run-model.js";
 import { demoEvents } from "./demo-run.js";
 
@@ -136,5 +137,29 @@ describe("deriveRun on runs that end early", () => {
     ]);
     expect(stopped.active).toBeUndefined();
     expect(stopped.timeline.at(-1)).toMatchObject({ text: "run stopped · 1 build · 3 tokens", tone: "" });
+  });
+
+  it("reports a claude-code run that hits the subscription's usage limit", () => {
+    const resetsAt = Date.UTC(2026, 11, 14, 15, 0);
+    const tokens = { input: 10, output: 5 };
+    const v = deriveRun([
+      { seq: 1, at, type: "run-start", targets: ["US1-AS1"], model: "claude-opus-5-5", backend: "claude-code", sandbox: "docker", limits: { iterations: 4, tokens: 1e6 } },
+      { seq: 2, at, type: "agent-start", agent: "test-agent", iteration: 1 },
+      { seq: 3, at, type: "plan-usage", agent: "test-agent", status: "allowed", utilization: 0.4 },
+      { seq: 4, at, type: "retry", agent: "test-agent", attempt: 1, maxRetries: 10, delayMs: 2000, error: "rate_limit" },
+      { seq: 5, at, type: "plan-usage", agent: "test-agent", status: "allowed_warning", utilization: 0.85, resetsAt },
+      { seq: 6, at, type: "plan-usage", agent: "test-agent", status: "rejected", resetsAt },
+      { seq: 7, at, type: "agent-end", agent: "test-agent", iteration: 1, stop: "rate-limited", turns: 2, summary: "" },
+      { seq: 8, at, type: "run-end", status: "rate-limited", iterations: 0, tokens },
+    ]);
+    expect(v.backend).toBe("claude-code");
+    expect(v.planUsage).toEqual({ status: "rejected", resetsAt });
+    expect(v.timeline.slice(2).map((e) => [e.text, e.tone])).toEqual([
+      ["retrying a model call · rate limit · attempt 1 of 10", "warn"],
+      [`plan usage 85% · resets ${timeOfDay(resetsAt)}`, "warn"],
+      [`plan limit reached · resets ${timeOfDay(resetsAt)}`, "bad"],
+      ["done · 2 turns · hit the Claude plan's usage limit", "warn"],
+      ["run rate limited · 0 builds · 15 tokens", "bad"],
+    ]);
   });
 });

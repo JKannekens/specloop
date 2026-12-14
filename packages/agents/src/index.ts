@@ -7,3 +7,5 @@ export * from "./agents.js";
 export * from "./run-feature.js";
 export { ScriptedLLM, toolUse, text } from "./scripted.js";
 export { slugifyDemo, demoFiles } from "./demo.js";
+export * from "./claude-code.js";
+export { ToolServer, TOOL_SERVER_NAME } from "./tool-server.js";

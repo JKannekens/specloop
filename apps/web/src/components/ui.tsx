@@ -29,6 +29,7 @@ const STATE_CHIP: Record<RunState, { label: string; color: string; icon?: ReactN
   "tests-incomplete": { label: "! Tests incomplete", color: "yellow" },
   "budget-exceeded": { label: "! Budget reached", color: "yellow" },
   "agent-stopped": { label: "! Claude declined", color: "yellow" },
+  "rate-limited": { label: "! Plan limit reached", color: "yellow" },
   stopped: {
     label: "Stopped",
     color: "",

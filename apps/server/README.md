@@ -20,9 +20,50 @@ that passes without code, a failed first build, feedback, and a passing second b
 run takes about 20 seconds (`SPECLOOP_DEMO_DELAY_MS` sets the pause per model call, default
 800).
 
-`mode: "claude"` uses Claude, with the project's model and effort. The server uses the same
-credentials as the `ant` CLI: sign in once with `ant auth login`, or set `ANTHROPIC_API_KEY`
-(which takes precedence).
+`mode: "claude"` uses Claude, with the project's model and effort, on the project's backend:
+
+- `api` (the default) calls the Messages API and is billed as API credit. The server uses the
+  same credentials as the `ant` CLI: sign in once with `ant auth login`, or set
+  `ANTHROPIC_API_KEY` (which takes precedence).
+- `claude-code` runs the agents in Claude Code, on the Claude subscription it is signed in
+  with. See [Claude Code backend](#claude-code-backend).
+
+## Claude Code backend
+
+With `"backend": "claude-code"`, each agent attempt is one `claude -p` process. Claude Code runs
+the loop around the model, but has none of its own tools (`--tools ""`): its only tools are
+specloop's own `read_file`, `write_file`, `list_files`, `run_check` and `finish`, served to it
+over MCP from the server on 127.0.0.1, behind a token for that attempt alone. So the builder still
+can't see `tests/`, the test agent still can't see `src/`, and checks still run in the sandbox.
+The design, and why it is built this way: [docs/design/claude-code-backend.md](../../docs/design/claude-code-backend.md).
+
+**For personal, local use only.** Anthropic allows you to use your own subscription in the
+unmodified Claude Code. It doesn't allow a tool to offer subscription sign-in to other people, so
+the server refuses `claude-code` unless it listens on loopback only (`HOST` is `127.0.0.1`, `::1`
+or `localhost`). Anything run for other people uses the `api` backend. specloop never reads or
+passes on Claude credentials.
+
+Set it up once:
+
+1. Install Claude Code where the server runs (in WSL, inside WSL), version 2.1.330 or later.
+2. Sign in with your subscription: `claude auth login`.
+3. Leave usage credits off in claude.ai's settings, so a run past the plan's limit can't be
+   billed.
+
+Before queueing a run, the server checks `claude --version` and `claude auth status`. Both are
+free. It turns the run down if Claude Code is missing, too old, not signed in, or signed in with
+something other than a Claude subscription.
+
+While a run goes:
+
+- API keys and provider variables (`ANTHROPIC_*`, `CLAUDE_CODE_USE_*`, `CLAUDE_CODE_OAUTH_TOKEN`)
+  are never passed to Claude Code, so it can't fall back to API credit.
+- Its first message lists its tools, MCP servers, permission mode, credentials and model. If any
+  of them isn't what specloop asked for, the run stops with `claude-code start check failed: …`.
+- The project's token budget counts every model call, as on the API backend.
+- The subscription's 5-hour and weekly limits are shared with your other Claude use. At the limit
+  the run ends as `rate-limited`, with the reset time in its events. It doesn't wait for the reset
+  or spend credits.
 
 ## Projects
 
@@ -52,6 +93,7 @@ outside `root`, or a duplicate or unsafe id.
 | Setting         | Sets                         | Default                                   |
 | --------------- | ---------------------------- | ----------------------------------------- |
 | `toolchain`     | the project's language and test runner | `typescript-vitest` (the only one so far) |
+| `backend`       | which loop runs the agents: `api` or `claude-code` | `SPECLOOP_BACKEND`, else `api` |
 | `model`         | ClaudeLLM `model`            | `claude-opus-5-5`                         |
 | `effort`        | ClaudeLLM `effort`           | `high`                                    |
 | `maxIterations` | runFeature `maxIterations`   | `SPECLOOP_MAX_ITERATIONS`, else 4         |
@@ -103,7 +145,11 @@ A run's `state` is `queued`, then `running`, then one of:
 - `passed`, `failed` (still failing after the last build) or `blocked` (the spec isn't ready)
 - `tests-incomplete` (the test agent couldn't write loadable tests) or `budget-exceeded`
 - `agent-stopped` (Claude declined to continue) or `stopped` (someone called `/stop`)
+- `rate-limited` (claude-code: the Claude subscription's usage limit was reached)
 - `interrupted` (the server stopped mid-run) or `crashed` (the error is in `error`)
+
+`backend` says which loop ran the agents (`api` or `claude-code`). Demo runs and runs from before
+there was a choice don't have it.
 
 `limits` holds the run's build limit and token budget (`{ iterations, tokens }`), taken from its
 project's settings when the run is created. `constitution` is the path of the constitution both agents
@@ -145,12 +191,14 @@ Every event has `seq` (1, 2, 3, …), `at` (ms since epoch) and `type`:
 
 | type             | fields                                                              |
 | ---------------- | ------------------------------------------------------------------- |
-| `run-start`      | `targets` (clause IDs), `model`, `sandbox`, `limits` (`iterations`, `tokens`) |
+| `run-start`      | `targets` (clause IDs), `model`, `backend` (`api` \| `claude-code`; missing on older runs), `sandbox`, `limits` (`iterations`, `tokens`) |
 | `blocked`        | `issues` (why the spec can't run yet)                               |
 | `agent-start`    | `agent` (`test-agent` \| `builder`), `iteration`                    |
 | `tool`           | `agent`, `name`, `path?`, `ok`. When `ok` is false, `refused` is true if the call broke the agent's rules (a folder outside its scope, a path out of the workspace) and false if it just went wrong (a missing file, bad input). Runs recorded before `refused` existed don't have it. For `run_check`: `check` and `passed` |
 | `usage`          | `agent`, `tokens` (`input`, `output`): the run's totals so far, after each model call |
-| `agent-end`      | `agent`, `iteration`, `stop`, `turns`, `summary`                    |
+| `retry`          | `agent`, `attempt`, `maxRetries`, `delayMs`, `error`: Claude Code is retrying a model call (claude-code) |
+| `plan-usage`     | `agent`, `status` (`allowed` \| `allowed_warning` \| `rejected`), `resetsAt?` (ms), `utilization?`: the subscription's usage limit (claude-code) |
+| `agent-end`      | `agent`, `iteration`, `stop`, `turns`, `summary`. On claude-code, `listPriceUsd`: the attempt's tokens at API list prices, not what was billed |
 | `files`          | `stage` (`tests` \| `src`), `iteration`, `paths`: a copy was saved; fetch it from `/runs/:id/files` |
 | `vacuous-tests`  | `clauses`: tests that passed with no code at all                    |
 | `tests-missing`  | `clauses` with no test file                                         |
@@ -173,6 +221,8 @@ TypeScript types: `RunEvent` from `@specloop/agents`, `RunMeta` and `StoredEvent
 | `SPECLOOP_SANDBOX`        | `docker`                 | `local` to skip Docker for Claude runs   |
 | `SPECLOOP_MAX_ITERATIONS` | `4`                      | For projects that don't set `maxIterations` |
 | `SPECLOOP_MAX_TOKENS`     | `3000000`                | Token budget per run, for projects that don't set `tokenBudget` |
+| `SPECLOOP_BACKEND`        | `api`                    | `api` or `claude-code`, for projects that don't set `backend` |
+| `SPECLOOP_CLAUDE_BIN`     | `claude`                 | The Claude Code binary, for the claude-code backend |
 | `ANTHROPIC_API_KEY`       |                          | Optional: overrides the `ant auth login` profile |
 | `ANTHROPIC_PROFILE`       | CLI's active profile     | Which `ant` profile to use               |
 

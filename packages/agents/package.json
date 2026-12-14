@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.20.0",
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "@specloop/core": "workspace:*",
     "@specloop/sandbox": "workspace:*"
   },

@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, relative, resolve, sep } from "node:path";
-import { CLAUDE_DEFAULTS, RUN_DEFAULTS, toolchains, typescriptVitest, type ClaudeOptions } from "@specloop/agents";
+import { BACKENDS, CLAUDE_DEFAULTS, RUN_DEFAULTS, toolchains, typescriptVitest, type Backend, type ClaudeOptions } from "@specloop/agents";
 import { z } from "zod";
 import { FeatureRepo, SAFE_ID } from "./features.js";
 
@@ -11,6 +11,11 @@ export const DEFAULT_PROJECT_ID = "examples";
 export interface RunSettings {
   /** A name from the `toolchains` registry. */
   toolchain: string;
+  /**
+   * Which agent loop runs the agents: "api" (the Messages API, billed as API credit) or
+   * "claude-code" (Claude Code, on the Claude subscription it is signed in with).
+   */
+  backend: Backend;
   /** ClaudeLLM `model`. */
   model: string;
   /** ClaudeLLM `effort`. */
@@ -27,6 +32,7 @@ export interface RunSettings {
 /** Values for settings that neither the project nor an env var sets. */
 export const PACKAGE_DEFAULTS: RunSettings = {
   toolchain: typescriptVitest.name,
+  backend: "api",
   model: CLAUDE_DEFAULTS.model,
   effort: CLAUDE_DEFAULTS.effort,
   maxIterations: RUN_DEFAULTS.maxIterations,
@@ -54,6 +60,7 @@ const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const satisfies rea
 const Settings = z
   .object({
     toolchain: z.string().min(1),
+    backend: z.enum(BACKENDS),
     model: z.string().min(1),
     effort: z.enum(EFFORTS),
     maxIterations: z.number().int().positive(),

@@ -1,7 +1,7 @@
 import type { AgentName, AgentStop } from "@specloop/agents";
 import type { ClauseResult, Issue, VerificationSummary } from "@specloop/core";
 import type { StoredEvent } from "./api.js";
-import { num, plural, tokenSum } from "./format.js";
+import { num, percent, plural, timeOfDay, tokenSum } from "./format.js";
 
 /**
  * Everything the run screens show, worked out from a run's events alone. The same function
@@ -62,7 +62,11 @@ export interface RunView {
   lastAt?: number;
   targets: string[];
   model?: string;
+  /** Which agent loop ran the agents. Missing on runs from before the choice existed. */
+  backend?: "api" | "claude-code";
   sandbox?: string;
+  /** The latest Claude subscription usage Claude Code reported (claude-code backend). */
+  planUsage?: { status: "allowed" | "allowed_warning" | "rejected"; resetsAt?: number; utilization?: number };
   limits?: { iterations: number; tokens: number };
   blocked?: Issue[];
   /** Test agent rounds: the first attempt, then repairs. */
@@ -108,7 +112,15 @@ function stopText(stop: AgentStop): string {
       return " · reply cut off";
     case "stopped":
       return " · stopped";
+    case "rate-limited":
+      return " · hit the Claude plan's usage limit";
   }
+}
+
+/** "plan limit reached · resets 15:00" or "plan usage 85% · resets 15:00". */
+function planText(u: NonNullable<RunView["planUsage"]>): string {
+  const head = u.status === "rejected" ? "plan limit reached" : `plan usage ${u.utilization !== undefined ? percent(u.utilization) : "high"}`;
+  return u.resetsAt ? `${head} · resets ${timeOfDay(u.resetsAt)}` : head;
 }
 
 export function deriveRun(events: readonly StoredEvent[]): RunView {
@@ -138,6 +150,7 @@ export function deriveRun(events: readonly StoredEvent[]): RunView {
         v.started = true;
         v.targets = e.targets;
         v.model = e.model;
+        if (e.backend) v.backend = e.backend;
         v.sandbox = e.sandbox;
         v.limits = e.limits;
         add(e, "system", `run started · ${plural(e.targets.length, "target clause")}`);
@@ -174,6 +187,16 @@ export function deriveRun(events: readonly StoredEvent[]): RunView {
       case "usage":
         v.tokens = e.tokens;
         break;
+      case "retry":
+        add(e, e.agent, `retrying a model call · ${e.error.replace(/_/g, " ")} · attempt ${e.attempt} of ${e.maxRetries}`, "warn");
+        break;
+      case "plan-usage": {
+        const { type: _t, agent: _a, at: _at, seq: _s, ...usage } = e;
+        v.planUsage = usage;
+        // An ordinary "allowed" report would only add noise.
+        if (e.status !== "allowed") add(e, e.agent, planText(usage), e.status === "rejected" ? "bad" : "warn");
+        break;
+      }
       case "files": {
         const round = (e.stage === "tests" ? v.tests : v.builds).find((r) => r.iteration === e.iteration);
         if (round) round.files = e.paths;
@@ -185,7 +208,7 @@ export function deriveRun(events: readonly StoredEvent[]): RunView {
         if (v.active?.agent === e.agent) delete v.active;
         if (e.agent === "test-agent" && v.red.state === "pending") v.red = { state: "running" };
         const summary = e.summary ? ` · ${e.summary}` : "";
-        add(e, e.agent, `done · ${plural(e.turns, "turn")}${stopText(e.stop)}${summary}`, e.stop === "refusal" ? "warn" : "");
+        add(e, e.agent, `done · ${plural(e.turns, "turn")}${stopText(e.stop)}${summary}`, e.stop === "refusal" || e.stop === "rate-limited" ? "warn" : "");
         break;
       }
       case "tests-missing":

@@ -1,7 +1,7 @@
 import type { Clause } from "@specloop/core";
 import type { ReactNode } from "react";
 import type { RunMeta } from "../api.js";
-import { clauseSentence, num, plural, shortId, tokenSum } from "../format.js";
+import { clauseSentence, num, plural, shortId, timeOfDay, tokenSum } from "../format.js";
 import { Link, setQuery } from "../router.js";
 import { type ClauseRow, latestVerify, type RunView, type TimelineEntry, type Tone } from "../run-model.js";
 
@@ -301,6 +301,16 @@ export function Outcome({ meta, view }: { meta: RunMeta; view: RunView }) {
       body = "Results from the last verify are kept. Raise the project's token budget, or lower its effort, in projects.json.";
       actions = view.builds.length ? codeLink : null;
       break;
+    case "rate-limited": {
+      const resets = view.planUsage?.resetsAt;
+      headline = "Stopped at your Claude plan's usage limit";
+      body =
+        `${resets ? `The limit resets at ${timeOfDay(resets)}.` : "The limit resets after a while."} ` +
+        "specloop stops instead of waiting or spending usage credits. Results from the last verify are kept. " +
+        "Start the run again after the reset, or run the project on the api backend in projects.json.";
+      actions = view.builds.some((x) => x.files) ? codeLink : null;
+      break;
+    }
     case "agent-stopped": {
       const round = [...view.builds].reverse().find((b) => b.stop === "refusal");
       headline = `The builder stopped with a refusal${round ? ` in build #${round.iteration}` : ""}`;

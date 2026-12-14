@@ -99,6 +99,7 @@ export function ProjectSettings({ id, compact }: { id: string; compact?: boolean
 }
 
 const ENV_VARS: Partial<Record<keyof RunSettings, string>> = {
+  backend: "SPECLOOP_BACKEND",
   maxIterations: "SPECLOOP_MAX_ITERATIONS",
   tokenBudget: "SPECLOOP_MAX_TOKENS",
 };
@@ -132,6 +133,7 @@ export function SettingsList({ p, compact }: { p: ProjectDetail; compact?: boole
   );
   return (
     <div className="stack" style={{ fontSize: 13 }}>
+      {s.backend && row("Runs on", "backend", s.backend === "claude-code" ? "Claude Code · subscription" : "API credit")}
       {row("Model", "model", s.model)}
       {row("Effort", "effort", s.effort)}
       {row("Max builds", "maxIterations", num(s.maxIterations))}

@@ -21,7 +21,10 @@ let app: FastifyInstance;
  * Two projects: `examples` (this repo's examples/) and `other`, a Spec Kit-style repo in a temp
  * folder with one feature under specs/ and a constitution.
  */
-async function setup(delayMs = 0, opts: { examples?: Partial<RunSettings>; makeLLM?: RunnerConfig["makeLLM"] } = {}) {
+async function setup(
+  delayMs = 0,
+  opts: { examples?: Partial<RunSettings> } & Pick<RunnerConfig, "makeLLM" | "claude" | "loopbackOnly"> = {},
+) {
   const other = join(dir, "other");
   await cp(join(examples, "002-slugify"), join(other, "specs", "001-copy"), { recursive: true });
   await mkdir(join(other, ".specify", "memory"), { recursive: true });
@@ -43,6 +46,8 @@ async function setup(delayMs = 0, opts: { examples?: Partial<RunSettings>; makeL
     sandbox: "local",
     demoDelayMs: delayMs,
     ...(opts.makeLLM ? { makeLLM: opts.makeLLM } : {}),
+    ...(opts.claude ? { claude: opts.claude } : {}),
+    loopbackOnly: opts.loopbackOnly ?? true,
   });
   app = buildApp({ store, runs, projects, webOrigin: "http://localhost:5173", heartbeatMs: 50 });
 }
@@ -101,7 +106,7 @@ describe("projects", () => {
       name: "Other",
       specsDir: "specs",
       settings: PACKAGE_DEFAULTS,
-      sources: { toolchain: "default", model: "default", effort: "default", maxIterations: "default", tokenBudget: "default" },
+      sources: { toolchain: "default", backend: "default", model: "default", effort: "default", maxIterations: "default", tokenBudget: "default" },
       constitution: ".specify/memory/constitution.md",
       features: 1,
     });
@@ -344,6 +349,63 @@ describe("runs", () => {
     expect(agents(other!)).toEqual(new Set(["You are the test author on a spec-driven team.", "You are the builder on a spec-driven team."]));
     for (const system of other!) expect(system).toContain("<constitution>\n# Constitution\n</constitution>");
     for (const system of examples!) expect(system).not.toContain("constitution");
+  });
+
+  describe("on the claude-code backend", () => {
+    const fakeClaude = join(repo, "packages/agents/test/fake-claude.mjs");
+    const claudeRun = (project = "examples", feature = "002-slugify") =>
+      app.inject({ method: "POST", url: "/runs", payload: { project, feature, mode: "claude" } });
+    /** The fake Claude Code CLI with a scenario: no model, no network beyond 127.0.0.1. */
+    const fake = async (scenario: object): Promise<RunnerConfig["claude"]> => {
+      const file = join(dir, "claude-scenario.json");
+      await writeFile(file, JSON.stringify(scenario));
+      return { bin: process.execPath, binArgs: [fakeClaude], env: { FAKE_CLAUDE_SCENARIO: file } };
+    };
+
+    it("runs a project through Claude Code and records the backend", async () => {
+      const { test, fixed } = demoFiles;
+      const claude = await fake({
+        byRole: {
+          "test-agent": [
+            { call: "write_file", input: { path: "tests/US1-AS1.test.ts", content: test("US1-AS1", 'expect(slugify("Hello World")).toBe("hello-world");') } },
+            { call: "write_file", input: { path: "tests/US1-AS2.test.ts", content: test("US1-AS2", 'expect(slugify("a  --  b!")).toBe("a-b");') } },
+            { call: "write_file", input: { path: "tests/US1-AS3.test.ts", content: test("US1-AS3", 'expect(slugify("x")).toBe("x");') } },
+            { call: "finish", input: { summary: "Tests written." } },
+          ],
+          builder: [{ call: "write_file", input: { path: "src/index.ts", content: fixed } }, { call: "finish", input: { summary: "Built." } }],
+        },
+      });
+      await setup(0, { examples: { backend: "claude-code", model: "claude-sonnet-5-5" }, claude });
+      const res = await claudeRun();
+      expect(res.statusCode).toBe(202);
+      const meta = res.json<RunMeta>();
+      expect(meta).toMatchObject({ backend: "claude-code", model: "claude-sonnet-5-5" });
+      await runs.idle();
+      expect(store.get(meta.id)).toMatchObject({ state: "passed", backend: "claude-code" });
+      const events = (await app.inject(`/runs/${meta.id}/events`)).json<StoredEvent[]>();
+      expect(events[0]).toMatchObject({ type: "run-start", backend: "claude-code", model: "claude-sonnet-5-5" });
+    });
+
+    it("checks Claude Code before queueing, for free", async () => {
+      await setup(0, { examples: { backend: "claude-code" }, claude: await fake({ auth: { loggedIn: false } }) });
+      const notSignedIn = await claudeRun();
+      expect(notSignedIn.statusCode).toBe(400);
+      expect(notSignedIn.json().error).toMatch(/isn't signed in.*claude auth login/);
+      await app.close();
+
+      await setup(0, { examples: { backend: "claude-code" }, claude: { bin: join(dir, "no-claude-here") } });
+      const missing = await claudeRun();
+      expect(missing.statusCode).toBe(400);
+      expect(missing.json().error).toMatch(/isn't installed/);
+      expect(store.list()).toEqual([]);
+    });
+
+    it("is refused on a server that listens beyond loopback", async () => {
+      await setup(0, { examples: { backend: "claude-code" }, claude: await fake({}), loopbackOnly: false });
+      const res = await claudeRun();
+      expect(res.statusCode).toBe(400);
+      expect(res.json().error).toMatch(/personal, local use/);
+    });
   });
 
   it("allows the dashboard origin via CORS", async () => {
