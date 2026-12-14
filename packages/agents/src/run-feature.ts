@@ -73,6 +73,8 @@ export interface RunResult {
   vacuous: string[];
   issues: Issue[];
   tokens: { input: number; output: number };
+  /** When status is "rate-limited": when the plan's limit resets, in epoch milliseconds, if known. */
+  resetsAt?: number;
   /** Folder with the final source code. Removed unless keepWorkspaces is set. */
   buildDir?: string;
   testsDir?: string;
@@ -251,6 +253,7 @@ export async function runFeature(opts: RunOptions): Promise<RunResult> {
     emit({ type: "files", stage, iteration, paths: Object.keys(files) });
   };
 
+  const resets = (r: { resetsAt?: number }) => (r.resetsAt ? { resetsAt: r.resetsAt } : {});
   const finish = async (status: RunStatus, iterations: number, extra: Partial<RunResult> = {}): Promise<RunResult> => {
     emit({ type: "run-end", status, iterations, tokens: tokens() });
     if (!opts.keepWorkspaces) {
@@ -277,7 +280,7 @@ export async function runFeature(opts: RunOptions): Promise<RunResult> {
     if (aborted()) return finish("stopped", 0);
     await snapshot("tests", 1, testSb);
     if (t.stop === "budget") return finish("budget-exceeded", 0);
-    if (t.stop === "rate-limited") return finish("rate-limited", 0);
+    if (t.stop === "rate-limited") return finish("rate-limited", 0, resets(t));
     if (t.missing.length) {
       emit({ type: "tests-missing", clauses: t.missing });
       return finish("tests-incomplete", 0);
@@ -301,7 +304,7 @@ export async function runFeature(opts: RunOptions): Promise<RunResult> {
       if (aborted()) return finish("stopped", 0);
       await snapshot("tests", attempt + 1, testSb);
       if (fix.stop === "budget") return finish("budget-exceeded", 0);
-      if (fix.stop === "rate-limited") return finish("rate-limited", 0);
+      if (fix.stop === "rate-limited") return finish("rate-limited", 0, resets(fix));
       red = await verify(opts.executor, toolchain, undefined, testSb, targets);
     }
     vacuous = red.results.filter((r) => r.status === "passed").map((r) => r.id);
@@ -329,7 +332,7 @@ export async function runFeature(opts: RunOptions): Promise<RunResult> {
       await snapshot("src", i, buildSb);
       if (b.stop === "refusal") return finish("agent-stopped", i, { vacuous });
       // The build may be half done, so it isn't verified. The last verify's results are kept.
-      if (b.stop === "rate-limited") return finish("rate-limited", i, { ...(verification ? { verification } : {}), vacuous });
+      if (b.stop === "rate-limited") return finish("rate-limited", i, { ...(verification ? { verification } : {}), vacuous, ...resets(b) });
 
       verification = await verify(opts.executor, toolchain, buildSb, testSb, targets);
       emit({ type: "verify", iteration: i, summary: verification });
