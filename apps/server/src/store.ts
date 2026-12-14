@@ -40,6 +40,15 @@ export interface RunMeta {
   constitution?: string | null;
   startedAt?: number;
   endedAt?: number;
+  /**
+   * "project" when the run built on the project's existing code (projects phase 3): it started
+   * from `baseCommit`, and its code is a patch (`GET /runs/:id/patch`). Missing on other runs.
+   */
+  code?: "project";
+  /** code "project": the commit the run started from. */
+  baseCommit?: string;
+  /** code "project": the project had uncommitted changes when the run was created. They aren't in the run. */
+  dirty?: boolean;
   /** Filled in when the run ends. */
   result?: {
     iterations: number;
@@ -47,6 +56,10 @@ export interface RunMeta {
     total: number;
     vacuous: string[];
     tokens: { input: number; output: number };
+    /** code "project": the project's tests that passed at the base commit and failed at the last verify. */
+    regressions?: number;
+    /** code "project": files the patch adds, changes or deletes, not counting the acceptance tests. */
+    changed?: number;
   };
   error?: string;
   /** When the run ended rate-limited: when the Claude plan's limit resets, in epoch ms, if known. */
@@ -169,6 +182,21 @@ export class RunStore {
       await mkdir(dirname(abs), { recursive: true });
       await writeFile(abs, content);
     }
+  }
+
+  /**
+   * Save a run's patch against its base commit (code "project"): `withTests` also adds the
+   * feature's acceptance tests to the project.
+   */
+  async savePatch(id: string, patch: string, withTests: boolean): Promise<void> {
+    if (!this.meta.has(id)) throw new Error(`Unknown run ${id}`);
+    await writeFile(join(this.dir, id, withTests ? "patch-with-tests.diff" : "patch.diff"), patch);
+  }
+
+  /** The run's patch, or undefined when it has none. */
+  async patch(id: string, withTests: boolean): Promise<string | undefined> {
+    if (!this.meta.has(id)) return undefined;
+    return readFile(join(this.dir, id, withTests ? "patch-with-tests.diff" : "patch.diff"), "utf8").catch(() => undefined);
   }
 
   /** A run's snapshots: the tests first, then each build, in order. */

@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { BACKENDS, CLAUDE_DEFAULTS, RUN_DEFAULTS, toolchains, typescriptVitest, type Backend, type ClaudeOptions } from "@specloop/agents";
@@ -27,6 +28,24 @@ export interface RunSettings {
    * because ClaudeLLM's `maxTokens` is the cap on one response, which is not a project setting.
    */
   tokenBudget: number;
+  /**
+   * What a run starts from. "empty": an empty src/, and the run's code is a folder (the default).
+   * "project": the project's files at HEAD, with its own dependencies; verify also runs the
+   * project's test suite, and the run's code is a patch (projects phase 3).
+   */
+  code: "empty" | "project";
+  /** code "project": where each feature's acceptance tests go, relative to root. */
+  acceptanceDir: string;
+  /** code "project": named checks for the builder. Empty: typecheck (with a tsconfig.json) and test. */
+  checks: Record<string, string>;
+  /** code "project": globs left out of the snapshot, besides the built-in list of secret files. */
+  exclude: string[];
+  /** code "project": globs the builder can't change, besides the built-in list. */
+  protect: string[];
+  /** code "project": the Node major version in the sandbox, or "auto" (.nvmrc, else 22). */
+  node: number | "auto";
+  /** code "project": how long one run of the project's whole test suite may take, in seconds. */
+  suiteTimeoutSec: number;
 }
 
 /** Values for settings that neither the project nor an env var sets. */
@@ -37,7 +56,17 @@ export const PACKAGE_DEFAULTS: RunSettings = {
   effort: CLAUDE_DEFAULTS.effort,
   maxIterations: RUN_DEFAULTS.maxIterations,
   tokenBudget: RUN_DEFAULTS.maxTokens,
+  code: "empty",
+  acceptanceDir: "tests/acceptance",
+  checks: {},
+  exclude: [],
+  protect: [],
+  node: "auto",
+  suiteTimeoutSec: 600,
 };
+
+/** A relative path inside the project: no leading slash, no "..", only safe characters. */
+const SAFE_REL = /^(?!\/)(?!.*(?:^|\/)\.\.(?:\/|$))[\w.\-/]+$/;
 
 /** Where a setting's value came from: the projects file, a server env var, or the package default. */
 export type SettingSource = "project" | "env" | "default";
@@ -65,6 +94,13 @@ const Settings = z
     effort: z.enum(EFFORTS),
     maxIterations: z.number().int().positive(),
     tokenBudget: z.number().int().positive(),
+    code: z.enum(["empty", "project"]),
+    acceptanceDir: z.string().regex(SAFE_REL, "must be a relative path inside the project"),
+    checks: z.record(z.string().regex(/^[a-z][\w-]*$/, "check names use lowercase letters, digits, '_' and '-'"), z.string().min(1)),
+    exclude: z.array(z.string().min(1)),
+    protect: z.array(z.string().min(1)),
+    node: z.union([z.literal("auto"), z.number().int().min(18).max(99)]),
+    suiteTimeoutSec: z.number().int().positive(),
   })
   .partial()
   .strict();
@@ -157,7 +193,22 @@ function build(entry: z.infer<typeof Entry>, opts: LoadOptions): Project {
   if (!Object.hasOwn(toolchains, settings.toolchain)) {
     throw new Error(`unknown toolchain "${settings.toolchain}" (known: ${Object.keys(toolchains).join(", ")})`);
   }
-  return { id: entry.id, name: entry.name ?? entry.id, root, specsDir: entry.specsDir, settings, sources, features: new FeatureRepo(specs) };
+  if (settings.code === "project") {
+    if (settings.toolchain !== typescriptVitest.name) throw new Error(`code "project" works with the ${typescriptVitest.name} toolchain only`);
+    if (!isGitRepository(root)) throw new Error(`code "project" needs root to be in a git repository with at least one commit: ${root}`);
+  }
+  const features = new FeatureRepo(specs, { checkPlan: settings.code === "project" });
+  return { id: entry.id, name: entry.name ?? entry.id, root, specsDir: entry.specsDir, settings, sources, features };
+}
+
+/** Whether `dir` is in a git repository that has a commit. */
+function isGitRepository(dir: string): boolean {
+  try {
+    execFileSync("git", ["-C", dir, "rev-parse", "--verify", "HEAD"], { stdio: "ignore" });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** Whether `child` is `parent` or a path under it. */

@@ -39,7 +39,24 @@ describe("loadProjects", () => {
       effort: "project",
       maxIterations: "project",
       tokenBudget: "env",
+      code: "default",
+      acceptanceDir: "default",
+      checks: "default",
+      exclude: "default",
+      protect: "default",
+      node: "default",
+      suiteTimeoutSec: "default",
     });
+  });
+
+  it("checks the settings for runs on existing code", async () => {
+    await write([{ id: "shop", root: "shop", settings: { code: "project" } }]);
+    // The temp folder isn't a git repository.
+    expect(() => loadProjects(opts)).toThrow(/code "project" needs root to be in a git repository/);
+    for (const settings of [{ acceptanceDir: "../outside" }, { acceptanceDir: "/abs" }, { checks: { "Bad Name": "x" } }, { node: 12 }, { code: "nope" }]) {
+      await write([{ id: "shop", root: "shop", settings }]);
+      expect(() => loadProjects(opts), JSON.stringify(settings)).toThrow(/settings/);
+    }
   });
 
   it("runs projects on the API unless they or SPECLOOP_BACKEND choose Claude Code", async () => {

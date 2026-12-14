@@ -145,6 +145,36 @@ async function copyLinked(src: string, dest: string): Promise<void> {
   for (const name of await readdir(src)) await copyLinked(join(src, name), join(dest, name));
 }
 
+/** Runs an install on the host, for the local sandbox (development and tests: not isolated). */
+export function localInstaller(): Installer {
+  return (dir, command, timeoutMs) =>
+    new Promise((resolve) => {
+      const started = Date.now();
+      const child = spawn("sh", ["-c", command], {
+        cwd: dir,
+        env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: process.env.HOME ?? dir, CI: "1", COREPACK_ENABLE_DOWNLOAD_PROMPT: "0" },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let stdout = "";
+      let stderr = "";
+      child.stdout.on("data", (b: Buffer) => (stdout = (stdout + b.toString("utf8")).slice(-64 * 1024)));
+      child.stderr.on("data", (b: Buffer) => (stderr = (stderr + b.toString("utf8")).slice(-64 * 1024)));
+      let timedOut = false;
+      const timer = setTimeout(() => {
+        timedOut = true;
+        child.kill("SIGKILL");
+      }, timeoutMs);
+      child.on("error", (e) => {
+        clearTimeout(timer);
+        resolve({ code: null, stdout, stderr: `${stderr}\n${e.message}`, timedOut, durationMs: Date.now() - started });
+      });
+      child.on("close", (code) => {
+        clearTimeout(timer);
+        resolve({ code, stdout, stderr, timedOut, durationMs: Date.now() - started });
+      });
+    });
+}
+
 /** The image a project's commands run in: Debian, because native packages target glibc far more often than musl. */
 export const projectImage = (nodeMajor: number) => `node:${nodeMajor}-bookworm-slim`;
 

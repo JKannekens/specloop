@@ -1,9 +1,10 @@
+import { execFileSync } from "node:child_process";
 import { cp, mkdtemp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FastifyInstance } from "fastify";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { demoFiles, slugifyDemo, type LLM, type ScriptedLLM } from "@specloop/agents";
+import { demoFiles, ScriptedLLM as ScriptedLLMClass, slugifyDemo, toolUse, type LLM, type ScriptedLLM } from "@specloop/agents";
 import { buildApp } from "../src/app.js";
 import { loadProjects, PACKAGE_DEFAULTS, ProjectRepo, type Project, type RunSettings } from "../src/projects.js";
 import { RunManager, type RunnerConfig } from "../src/runner.js";
@@ -107,7 +108,7 @@ describe("projects", () => {
       name: "Other",
       specsDir: "specs",
       settings: PACKAGE_DEFAULTS,
-      sources: { toolchain: "default", backend: "default", model: "default", effort: "default", maxIterations: "default", tokenBudget: "default" },
+      sources: { toolchain: "default", backend: "default", model: "default", effort: "default", maxIterations: "default", tokenBudget: "default", code: "default", acceptanceDir: "default", checks: "default", exclude: "default", protect: "default", node: "default", suiteTimeoutSec: "default" },
       constitution: ".specify/memory/constitution.md",
       features: 1,
     });
@@ -506,5 +507,118 @@ describe("RunStore", () => {
     expect(s.get("r1")!.project).toBe("examples");
     expect(s.list("examples").map((m) => m.id)).toEqual(["r1"]);
     expect(JSON.parse(await readFile(join(runsDir, "r1", "meta.json"), "utf8")).project).toBe("examples");
+  });
+});
+
+describe("runs on a project's existing code", () => {
+  const SPEC = `# Feature Specification: Clamp
+
+## User Scenarios & Testing *(mandatory)*
+
+### User Story 1 - Clamp a number (Priority: P1)
+
+A caller keeps a number within a range.
+
+**Acceptance Scenarios**:
+
+1. **Given** 5 with min 0 and max 3, **When** clamp is called, **Then** it returns 3
+`;
+  const ADD = "export function add(a: number, b: number): number {\n  return a + b;\n}\n";
+  const CLAMP = "export function clamp(value: number, min: number, max: number): number {\n  return Math.min(max, Math.max(min, value));\n}\n";
+  const TEST = 'import { expect, it } from "vitest";\nimport { clamp } from "../../../src/math.js";\nit("US1-AS1: clamps 5", () => expect(clamp(5, 0, 3)).toBe(3));\n';
+
+  /** A git repository with a TypeScript project, its own test, and one feature with a contract. */
+  async function setupShop() {
+    const shop = join(dir, "shop");
+    const files: Record<string, string> = {
+      "package.json": JSON.stringify({ name: "shop", private: true, type: "module" }),
+      "package-lock.json": "{}",
+      "src/math.ts": ADD,
+      "src/math.test.ts": 'import { expect, it } from "vitest";\nimport { add } from "./math.js";\nit("adds", () => expect(add(2, 3)).toBe(5));\n',
+      "specs/003-clamp/spec.md": SPEC,
+      "specs/003-clamp/plan.md": "# Plan: Clamp\n\nAdd clamp to src/math.ts.\n",
+      "specs/003-clamp/contracts/math.md": "`clamp(value: number, min: number, max: number): number` in `src/math.ts`\n",
+    };
+    for (const [p, c] of Object.entries(files)) {
+      await mkdir(join(shop, p, ".."), { recursive: true });
+      await writeFile(join(shop, p), c);
+    }
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: shop, encoding: "utf8" });
+    git("init", "-q", "-b", "main");
+    git("add", "-A");
+    git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "base");
+
+    const file = join(dir, "projects.json");
+    await writeFile(file, JSON.stringify({ projects: [{ id: "shop", root: shop, settings: { code: "project" } }] }));
+    const projects = new ProjectRepo(loadProjects({ file, fallbackFeaturesDir: examples, baseDir: repo, defaults: PACKAGE_DEFAULTS }));
+    store = await RunStore.open(join(dir, "runs"));
+    const installs: string[] = [];
+    runs = new RunManager(store, projects, {
+      localDepsDir: join(repo, "packages/sandbox"),
+      sandbox: "local",
+      demoDelayMs: 0,
+      depsCacheDir: join(dir, "deps"),
+      // Stands in for npm ci: the sandbox package's vitest and typescript as the project's dependencies.
+      makeInstaller: () => async (d, command) => {
+        installs.push(command);
+        await symlink(join(repo, "packages/sandbox/node_modules"), join(d, "node_modules"), "dir");
+        return { code: 0, stdout: "", stderr: "", timedOut: false, durationMs: 1 };
+      },
+      makeLLM: () =>
+        new ScriptedLLMClass()
+          .on(/^You are the test author/, [toolUse("write_file", { path: "tests/acceptance/003-clamp/US1-AS1.test.ts", content: TEST })], [toolUse("finish", { summary: "ok" })])
+          .on(/^You are the builder/, [toolUse("write_file", { path: "src/math.ts", content: ADD + CLAMP })], [toolUse("finish", { summary: "ok" })]),
+    });
+    app = buildApp({ store, runs, projects, webOrigin: "http://localhost:5173", heartbeatMs: 50 });
+    return { shop, installs };
+  }
+
+  it("starts from the commit, installs once per lockfile, and serves the change as a patch", async () => {
+    const { shop, installs } = await setupShop();
+    const feature = (await app.inject("/projects/shop/features/003-clamp")).json();
+    expect(feature.docs).toEqual([{ title: "Contract: contracts/math.md", content: expect.stringContaining("clamp(") }]);
+    // The plan names no interface, but contracts/ does: no warning.
+    expect(feature.issues.map((i: { code: string }) => i.code)).not.toContain("no-public-interface");
+
+    const start = await app.inject({ method: "POST", url: "/runs", payload: { project: "shop", feature: "003-clamp", mode: "claude" } });
+    expect(start.statusCode).toBe(202);
+    const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: shop, encoding: "utf8" }).trim();
+    expect(start.json()).toMatchObject({ code: "project", baseCommit: head, dirty: false });
+    await runs.idle();
+
+    const meta = (await app.inject(`/runs/${start.json().id}`)).json();
+    expect(meta).toMatchObject({ state: "passed", result: { passed: 1, total: 1, regressions: 0, changed: 1 } });
+    const events = (await app.inject(`/runs/${meta.id}/events`)).json() as StoredEvent[];
+    expect(events.filter((e) => e.type === "prepare").map((e) => e.type === "prepare" && [e.step, e.cached ?? e.files])).toEqual([
+      ["snapshot", 7],
+      ["dependencies", false],
+    ]);
+    expect(events.find((e) => e.type === "baseline")).toMatchObject({ passed: 1, failed: 0 });
+
+    const patch = await app.inject(`/runs/${meta.id}/patch`);
+    expect(patch.headers["content-disposition"]).toBe(`attachment; filename="003-clamp-${meta.id.slice(0, 8)}.patch"`);
+    expect(patch.body).toContain("diff --git a/src/math.ts b/src/math.ts");
+    expect(patch.body).not.toContain("US1-AS1");
+    const withTests = await app.inject(`/runs/${meta.id}/patch?tests=1`);
+    expect(withTests.body).toContain("+++ b/tests/acceptance/003-clamp/US1-AS1.test.ts");
+    execFileSync("git", ["apply", "--check", "-"], { cwd: shop, input: withTests.body });
+
+    // A second run with the same lockfile reuses the install, and says the tree was dirty.
+    await writeFile(join(shop, "src/math.ts"), ADD + "// edited\n");
+    const again = await app.inject({ method: "POST", url: "/runs", payload: { project: "shop", feature: "003-clamp", mode: "claude" } });
+    expect(again.json()).toMatchObject({ dirty: true });
+    await runs.idle();
+    const againEvents = (await app.inject(`/runs/${again.json().id}/events`)).json() as StoredEvent[];
+    expect(againEvents.find((e) => e.type === "prepare" && e.step === "dependencies")).toMatchObject({ cached: true });
+    expect(installs).toEqual(["npm ci --no-audit --no-fund"]);
+    // The uncommitted edit isn't in the run: the patch is against the commit.
+    expect((await app.inject(`/runs/${again.json().id}/patch`)).body).not.toContain("edited");
+  }, 120_000);
+
+  it("has no patch for a run that didn't build on existing code", async () => {
+    await setup();
+    const res = await demoRun();
+    await runs.idle();
+    expect((await app.inject(`/runs/${res.json().id}/patch`)).statusCode).toBe(404);
   });
 });
