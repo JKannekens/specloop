@@ -145,6 +145,8 @@ export function summarize(dir: string): string {
   out.push(metric("Reference tests passed", (r) => r.grade.ref_frac));
   out.push(metric("Test agent's tests valid", (r) => r.grade.test_valid));
   out.push(metric("Mutants caught", (r) => r.grade.mutation));
+  out.push(metric("Exports documented (constitution II)", (r) => r.grade.const_docs));
+  out.push(metric("Test files quote their clause (constitution III)", (r) => r.grade.const_quote));
   out.push(perRun("Cost per run (median)", cost, usd));
   out.push(perRun("Time per run (median)", (r) => r.latency_s, secs));
   out.push(perRun("Tokens per run (median, in + out)", (r) => r.usage.input_tokens + r.usage.cache_read_input_tokens + r.usage.cache_creation_input_tokens + r.usage.output_tokens, ktok));
@@ -157,14 +159,15 @@ export function summarize(dir: string): string {
     `Of ${specloopFails.length} runs it did not pass, ${falseFails.length} had code that passes every reference test (false fails). ` +
     `Total spend ${usd(totalCost)}` + (errorSpend > 0 ? `, including ${usd(errorSpend)} on runs that failed` : "") + ".");
   out.push("");
-  out.push("| Case | Tier | Ref pass | specloop | False pass | Ref tests | Tests valid | Mutants | Cost | Time |");
-  out.push("|---|---|---|---|---|---|---|---|---|---|");
+  out.push("| Case | Tier | Ref pass | specloop | False pass | Ref tests | Tests valid | Mutants | Docs (II) | Quotes (III) | Cost | Time |");
+  out.push("|---|---|---|---|---|---|---|---|---|---|---|---|");
   for (const id of cases) {
     const sel = rows.filter((r) => r.prompt_id === id);
     const frac = (f: (r: Row) => number) => `${sel.filter((r) => f(r) === 1).length}/${sel.length}`;
     out.push(
       `| ${id} | ${tierOf.get(id)} | ${frac((r) => r.grade.ref_pass)} | ${frac((r) => r.grade.specloop_pass)} | ${frac((r) => r.grade.false_pass)} | ` +
         `${pct(mean(sel.map((r) => r.grade.ref_frac)))} | ${pct(mean(sel.map((r) => r.grade.test_valid)))} | ${pct(mean(sel.map((r) => r.grade.mutation)))} | ` +
+        `${pct(mean(sel.map((r) => r.grade.const_docs)))} | ${pct(mean(sel.map((r) => r.grade.const_quote)))} | ` +
         `${usd(median(sel.map(cost)))} | ${secs(median(sel.map((r) => r.latency_s)))} |`,
     );
   }

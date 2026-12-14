@@ -7,6 +7,7 @@
 import { join } from "node:path";
 import { DockerExecutor, LocalExecutor, type Executor } from "@specloop/sandbox";
 import { EVALS_DIR, loadCases, type EvalCase } from "./cases.js";
+import { checkDocs, checkQuotes } from "./constitution.js";
 import { gradeRun, type Scores } from "./grade.js";
 import { RunError } from "./record.js";
 import { failingLLM, nullLLM, oracleLLM, runCase, vacuousLLM } from "./run-case.js";
@@ -38,6 +39,24 @@ const scenarios: { name: string; llm: (c: EvalCase) => ReturnType<typeof oracleL
 ];
 
 let problems = 0;
+
+// The constitution checks on code with known answers (no sandbox needed).
+{
+  const docs = checkDocs({
+    "src/index.ts": "/** A. */\nexport function a() {}\nexport const b = 1;\nfunction c() {}\nexport { c };\n",
+    "src/index.test.ts": "export const notChecked = 1;\n",
+  });
+  const quotes = checkQuotes({
+    "tests/US1-AS1.test.ts": "// US1-AS1: Given a limiter, When I take one, Then it succeeds\nimport { it } from \"vitest\";\n",
+    "tests/US1-AS2.test.ts": "import { it } from \"vitest\";\n// US1-AS2: Given, When, Then\n",
+    "tests/helpers.ts": "",
+  });
+  const want = { docs: { exported: 3, undocumented: ["src/index.ts › b", "src/index.ts › c"] }, quotes: { files: 2, unquoted: ["tests/US1-AS2.test.ts"] } };
+  const ok = JSON.stringify({ docs, quotes }) === JSON.stringify(want);
+  if (!ok) problems++;
+  console.log(`${ok ? "✓" : "✗"} constitution checks${ok ? "" : `: got ${JSON.stringify({ docs, quotes })}`}`);
+}
+
 for (const c of cases) {
   for (const s of scenarios) {
     const run = await runCase(c, { llm: s.llm(c), executor });
@@ -49,6 +68,13 @@ for (const c of cases) {
     if (s.name === "oracle" && scores.mutation !== 1) wrong.push(["mutation", 1]);
     const usageOk = run.usage.input_tokens > 0 && run.usage.cache_read_input_tokens > 0 && run.llmCalls > 0;
     const traceOk = run.transcript.some((t) => t.role === "tool_call") && run.transcript.some((t) => t.role === "tool_result");
+    // The eval project's constitution reaches both agents' system prompts.
+    const systems = run.transcript.filter((t) => t.role === "system").map((t) => t.content);
+    const constitutionOk =
+      c.constitution !== undefined &&
+      new Set(systems.map((t) => t.split("\n")[0])).size === 2 &&
+      systems.every((t) => t.endsWith(`<constitution>\n${c.constitution!.trim()}\n</constitution>`));
+    if (!constitutionOk) wrong.push(["constitution", "in both agents' system prompts"]);
     if (!usageOk) wrong.push(["usage", "recorded"]);
     if (!traceOk) wrong.push(["transcript", "has tool calls and results"]);
     problems += wrong.length;

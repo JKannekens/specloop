@@ -1,5 +1,6 @@
 import type { Executor } from "@specloop/sandbox";
 import { applyMutant, type EvalCase } from "./cases.js";
+import { checkDocs, checkQuotes } from "./constitution.js";
 import { runTests, type TestRun } from "./tests.js";
 
 /** Per-run scores. Binary metrics are 0 or 1; the rest are fractions. */
@@ -20,6 +21,10 @@ export interface Scores {
   test_valid: number;
   /** Share of mutants that at least one valid test-agent test catches. */
   mutation: number;
+  /** Constitution rule II: share of the builder's exports with a JSDoc comment. */
+  const_docs: number;
+  /** Constitution rule III: share of the test agent's test files that open by quoting their clause. */
+  const_quote: number;
 }
 
 export interface GradeDetails {
@@ -31,6 +36,10 @@ export interface GradeDetails {
   /** Clauses whose test file did not load against the reference solution. */
   brokenTestFiles: string[];
   mutantsSurvived: string[];
+  /** Exports in src/ without a JSDoc comment (constitution rule II). */
+  undocumented: string[];
+  /** Test files that don't open by quoting their clause (constitution rule III). */
+  unquotedTests: string[];
 }
 
 const key = (t: { file: string; name: string }) => `${t.file}\0${t.name}`;
@@ -60,6 +69,7 @@ async function mapLimit<T, R>(items: T[], limit: number, fn: (t: T) => Promise<R
  * Grade one specloop run on a case:
  * - the builder's src/ against the hidden reference tests (headline and false passes)
  * - the test agent's tests against the reference solution (validity) and its mutants (mutation score)
+ * - both against the eval constitution's checkable rules (src/constitution.ts)
  */
 export async function gradeRun(
   c: EvalCase,
@@ -108,6 +118,10 @@ export async function gradeRun(
     c.mutants.forEach((m) => mutantsSurvived.push(m.name));
   }
 
+  // 4. The constitution's checkable rules, from the code alone.
+  const docs = checkDocs(run.src);
+  const quotes = checkQuotes(run.tests);
+
   const refPass = refNames.length > 0 && referenceFailed.length === 0 ? 1 : 0;
   const specloopPass = run.specloopStatus === "passed" ? 1 : 0;
   return {
@@ -120,6 +134,8 @@ export async function gradeRun(
       ref_frac: refNames.length ? (refNames.length - referenceFailed.length) / refNames.length : 0,
       test_valid: total ? validKeys.size / total : 0,
       mutation: c.mutants.length ? (c.mutants.length - mutantsSurvived.length) / c.mutants.length : 0,
+      const_docs: docs.exported ? (docs.exported - docs.undocumented.length) / docs.exported : 0,
+      const_quote: quotes.files ? (quotes.files - quotes.unquoted.length) / quotes.files : 0,
     },
     details: {
       referenceFailed,
@@ -129,6 +145,8 @@ export async function gradeRun(
       invalidTests,
       brokenTestFiles,
       mutantsSurvived,
+      undocumented: docs.undocumented,
+      unquotedTests: quotes.unquoted,
     },
   };
 }

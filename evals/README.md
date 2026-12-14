@@ -12,6 +12,12 @@ Each case in `cases/<id>/` has what specloop sees, `spec.md`, `plan.md` and `tas
 - `mutants.json`: deliberately wrong versions of the solution, each a single text replacement that
   breaks one acceptance clause.
 
+The eval cases are one project with one constitution,
+[`.specify/memory/constitution.md`](.specify/memory/constitution.md), which both agents get, as
+they would in any project that has one. Two of its rules can be checked from the code alone:
+every export has a JSDoc comment (rule II) and every test file opens by quoting its clause (rule
+III). Neither agent followed them before it was given the constitution.
+
 ## What a run measures
 
 The runner calls specloop's real entry point, `runFeature`, with the production settings
@@ -27,6 +33,8 @@ The runner calls specloop's real entry point, `runFeature`, with the production 
 | Ref tests | Share of reference tests that pass. |
 | Tests valid | Share of the test agent's tests that pass on the reference solution. A test that fails there expects the wrong behaviour. |
 | Mutants caught | Share of mutants that at least one valid test-agent test fails. |
+| Docs (II) | Share of the builder's exports (in `src/`, not its own test files) with a JSDoc comment, as constitution rule II asks. |
+| Quotes (III) | Share of the test agent's test files whose opening comment names the clause ID and its Given, When and Then, as rule III asks. |
 
 Each run also records tokens (with cache reads and writes), cost, time, builder iterations and
 tool calls.
@@ -58,7 +66,8 @@ tests, events and grading details in `out/`. A rerun resumes where it stopped.
 evals/node_modules/.bin/tsx evals/run-eval.mjs --flow .claude/hillclimb/specloop --variant baseline --model claude-opus-5-5 --reps 3
 ```
 
-`SPECLOOP_EVAL_CASES=slugify,csv` limits the run to matching case IDs. The runner refuses to run
+`SPECLOOP_EVAL_CASES=slugify,csv` limits the run to matching case IDs.
+`SPECLOOP_EVAL_CONSTITUTION=off` withholds the constitution from the agents, to measure without it. The runner refuses to run
 after its own code changes until someone reviews it and passes `--approve-harness` once.
 
 After changing a case's reference tests or solution, re-grade saved runs from their stored code
