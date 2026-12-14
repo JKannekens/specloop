@@ -126,3 +126,33 @@ export function diffSpecs(before: ParsedSpec, after: ParsedSpec): SpecDiff {
   });
   return { added, removed, changed };
 }
+
+/** Lines Spec Kit's plan template has until /speckit.plan replaces them. */
+const PLAN_TEMPLATE_TEXT = /ACTION REQUIRED|\[REMOVE IF UNUSED\]|NEEDS CLARIFICATION/;
+
+/**
+ * Warnings about a plan, for a run on a project's existing code. The test agent imports the code
+ * under test through the plan's public interface, and the builder implements the same one, so
+ * without one each has to guess, and they may guess differently.
+ */
+export function planIssues(plan: string, opts: { hasContracts: boolean }): Issue[] {
+  const issues: Issue[] = [];
+  const line = plan.split("\n").findIndex((l) => PLAN_TEMPLATE_TEXT.test(l));
+  if (line >= 0) {
+    issues.push({
+      level: "warning",
+      code: "plan-template-text",
+      message: `plan.md still has Spec Kit's template text on line ${line + 1}: run /speckit.plan, or fill it in`,
+      source: { file: "plan.md", line: line + 1 },
+    });
+  }
+  if (!opts.hasContracts && !/^#+\s*(public interface|interfaces?|contracts?|api)\b/im.test(plan)) {
+    issues.push({
+      level: "warning",
+      code: "no-public-interface",
+      message: "Neither plan.md (a Public interface section) nor contracts/ says which files, names and signatures the feature adds, so the test agent and the builder have to guess them",
+      source: { file: "plan.md", line: 1 },
+    });
+  }
+  return issues;
+}

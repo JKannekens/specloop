@@ -3,6 +3,9 @@ import { Workspace } from "./workspace.js";
 
 export * from "./executors.js";
 export * from "./workspace.js";
+export * from "./glob.js";
+export * from "./project.js";
+export * from "./deps.js";
 
 /** A workspace plus a way to run commands in it. */
 export class Sandbox {

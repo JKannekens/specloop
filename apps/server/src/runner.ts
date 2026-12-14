@@ -1,4 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   apiLoop,
   ClaudeCodeLoop,
@@ -11,10 +14,25 @@ import {
   toolchains,
   type AgentLoop,
   type LLM,
+  type ProjectRun,
   type RunEvent,
 } from "@specloop/agents";
 import { findConstitution, type Constitution } from "@specloop/core";
-import { DockerExecutor, LocalExecutor, type Executor } from "@specloop/sandbox";
+import {
+  depsScratch,
+  DockerExecutor,
+  dockerInstaller,
+  hasUncommittedChanges,
+  headCommit,
+  localInstaller,
+  LocalExecutor,
+  makePatch,
+  prepareDeps,
+  projectImage,
+  snapshotCommit,
+  type Executor,
+  type Installer,
+} from "@specloop/sandbox";
 import type { Feature } from "./features.js";
 import { DEFAULT_PROJECT_ID, type Project, type ProjectRepo } from "./projects.js";
 import type { RunMeta, RunMode, RunStore } from "./store.js";
@@ -30,6 +48,13 @@ export interface RunnerConfig {
   demoDelayMs: number;
   /** Override model creation (tests). */
   makeLLM?: (mode: RunMode, project: Project, feature: Feature) => LLM;
+  /**
+   * Where runs on existing code keep each project's installed dependencies, one entry per
+   * lockfile. Default: specloop-deps in the system's temp folder.
+   */
+  depsCacheDir?: string;
+  /** Override how a project's dependencies are installed (tests). */
+  makeInstaller?: (image: string) => Installer;
   /** Override the agent loop of claude-code runs (tests). */
   makeClaudeCodeLoop?: (project: Project) => AgentLoop;
   /** How to start Claude Code for the claude-code backend. Default: `claude` on PATH. */
@@ -114,6 +139,17 @@ export class RunManager {
     } else if (mode === "claude" && !this.config.makeLLM && !(await claudeCredentialSource())) {
       throw new RunRequestError(`Claude mode: ${NO_CREDENTIALS_MESSAGE}`);
     }
+    // A run on existing code starts from the commit checked out now. The built-in demo is a
+    // script for an empty src/, so it stays one.
+    const scriptedDemo = mode === "demo" && !this.config.makeLLM;
+    let base: Pick<RunMeta, "code" | "baseCommit" | "dirty"> = {};
+    if (project.settings.code === "project" && !scriptedDemo) {
+      try {
+        base = { code: "project", baseCommit: await headCommit(project.root), dirty: await hasUncommittedChanges(project.root) };
+      } catch (e) {
+        throw new RunRequestError(`Couldn't read the project's commit: ${(e as Error).message}`);
+      }
+    }
     const loop = claudeCode ? this.claudeCodeLoop(project) : apiLoop(this.llmFor(mode, project, feature));
     const constitution = findConstitution(project.root);
     const meta = await this.store.create({
@@ -126,6 +162,7 @@ export class RunManager {
       ...(claudeCode && this.paused() ? { waitingUntil: this.pausedUntil! } : {}),
       limits: { iterations: project.settings.maxIterations, tokens: project.settings.tokenBudget },
       constitution: constitution?.path ?? null,
+      ...base,
       state: "queued",
       createdAt: Date.now(),
     });
@@ -238,10 +275,12 @@ export class RunManager {
       return;
     }
     await this.store.update(id, { state: "running", startedAt: Date.now(), waitingUntil: undefined });
+    let prepared: Prepared | undefined;
     try {
+      if (meta.code === "project") prepared = await this.prepareProject(meta, project, feature);
       const result = await runFeature({
         loop,
-        executor: this.executorFor(meta.mode),
+        executor: prepared?.executor ?? this.executorFor(meta.mode),
         spec: feature.spec,
         plan: feature.plan,
         ...(feature.tasks ? { tasks: feature.tasks } : {}),
@@ -249,10 +288,21 @@ export class RunManager {
         toolchain: toolchains[settings.toolchain]!, // checked when the projects were loaded
         maxIterations: settings.maxIterations,
         maxTokens: settings.tokenBudget,
+        ...(prepared ? { project: prepared.run } : {}),
+        ...(feature.docs.length ? { docs: feature.docs } : {}),
         onEvent: (e: RunEvent) => void this.store.append(id, e),
         onFiles: (s) => this.store.saveFiles(id, s),
         signal: stop.signal,
       });
+      // A run on existing code: its change as a patch, with and without the acceptance tests.
+      let changed = 0;
+      if (prepared && (result.changes || result.acceptanceTests)) {
+        const files = result.changes?.files ?? {};
+        const deleted = result.changes?.deleted ?? [];
+        await this.store.savePatch(id, await makePatch(prepared.run.baseDir, files, deleted), false);
+        await this.store.savePatch(id, await makePatch(prepared.run.baseDir, { ...files, ...result.acceptanceTests }, deleted), true);
+        changed = Object.keys(files).length + deleted.length;
+      }
       await this.store.flush(id);
       await this.store.update(id, {
         state: result.status,
@@ -263,6 +313,7 @@ export class RunManager {
           total: result.verification?.total ?? 0,
           vacuous: result.vacuous,
           tokens: result.tokens,
+          ...(prepared ? { regressions: result.regressions?.length ?? 0, changed } : {}),
         },
         ...(result.resetsAt ? { resetsAt: result.resetsAt } : {}),
       });
@@ -278,6 +329,65 @@ export class RunManager {
       });
     } finally {
       this.stoppable.delete(id);
+      if (prepared) await rm(prepared.run.baseDir, { recursive: true, force: true });
     }
   }
+
+  /**
+   * A run on existing code: the project's files at the run's commit, its dependencies (installed
+   * once per lockfile, with network access, before any agent starts), and the sandbox to run in.
+   */
+  private async prepareProject(meta: RunMeta, project: Project, feature: Feature): Promise<Prepared> {
+    const s = project.settings;
+    const emit = (e: Record<string, unknown>) => this.store.append(meta.id, { at: Date.now(), ...e } as RunEvent);
+    const seconds = (since: number) => Math.round((Date.now() - since) / 1000);
+    const baseDir = await mkdtemp(join(tmpdir(), "specloop-base-"));
+    try {
+      let t = Date.now();
+      const baseFiles = await snapshotCommit(project.root, meta.baseCommit!, baseDir, s.exclude);
+      await emit({ type: "prepare", step: "snapshot", commit: meta.baseCommit, files: baseFiles.length, seconds: seconds(t) });
+
+      t = Date.now();
+      const docker = this.config.sandbox === "docker";
+      const image = projectImage(s.node === "auto" ? await nodeVersion(baseDir, baseFiles) : s.node);
+      const install = this.config.makeInstaller?.(image) ?? (docker ? dockerInstaller(image) : localInstaller());
+      const deps = await prepareDeps({
+        snapshotDir: baseDir,
+        files: baseFiles,
+        cacheDir: this.config.depsCacheDir ?? join(tmpdir(), "specloop-deps"),
+        image: docker ? image : "local",
+        install,
+      });
+      await emit({ type: "prepare", step: "dependencies", cached: deps.cached, seconds: seconds(t) });
+
+      const executor = docker ? new DockerExecutor({ image, linkDeps: false, readOnly: deps.paths, writable: depsScratch(deps) }) : new LocalExecutor(this.config.localDepsDir);
+      const run: ProjectRun = {
+        baseDir,
+        baseFiles,
+        deps,
+        featureId: feature.id,
+        acceptanceDir: s.acceptanceDir,
+        checks: s.checks,
+        protect: s.protect,
+        specsDir: project.specsDir,
+        suiteTimeoutMs: s.suiteTimeoutSec * 1000,
+      };
+      return { run, executor };
+    } catch (e) {
+      await rm(baseDir, { recursive: true, force: true });
+      throw e;
+    }
+  }
+}
+
+interface Prepared {
+  run: ProjectRun;
+  executor: Executor;
+}
+
+/** The Node major version from the project's .nvmrc, else 22. */
+async function nodeVersion(baseDir: string, files: readonly string[]): Promise<number> {
+  if (!files.includes(".nvmrc")) return 22;
+  const m = /^\s*v?(\d+)/.exec(await readFile(join(baseDir, ".nvmrc"), "utf8"));
+  return m ? Number(m[1]) : 22;
 }

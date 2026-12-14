@@ -5,6 +5,7 @@ export * from "./toolchain.js";
 export * from "./context.js";
 export * from "./agents.js";
 export * from "./run-feature.js";
+export * from "./project.js";
 export { ScriptedLLM, toolUse, text } from "./scripted.js";
 export { slugifyDemo, demoFiles } from "./demo.js";
 export * from "./claude-code.js";

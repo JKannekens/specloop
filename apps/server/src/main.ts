@@ -54,6 +54,8 @@ const runs = new RunManager(store, projects, {
   sandbox: env.SPECLOOP_SANDBOX === "local" ? "local" : "docker",
   demoDelayMs: Number(env.SPECLOOP_DEMO_DELAY_MS ?? 800),
   claude: { bin: env.SPECLOOP_CLAUDE_BIN || "claude" },
+  // Runs on existing code: each project's installed dependencies, one entry per lockfile.
+  depsCacheDir: env.SPECLOOP_DEPS_DIR ?? join(repoRoot, ".specloop", "deps"),
   loopbackOnly: ["127.0.0.1", "::1", "localhost"].includes(host),
 });
 

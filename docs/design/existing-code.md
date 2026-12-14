@@ -1,6 +1,8 @@
 # Design: build on existing code (projects phase 3)
 
-Status: proposal. Nothing is built yet. This is phase 3 of [projects](projects.md#phases).
+Status: 3a is built: a run can start from a project's code and produces a patch. 3b (apply to a
+branch) and the later phases aren't. This is phase 3 of [projects](projects.md#phases). Where the
+build differs from the proposal, this document now describes the build.
 
 ## Why
 
@@ -138,38 +140,49 @@ Agent commands still run with no network. Dependencies are installed before any 
 1. **Install once per lockfile.** The project at the base commit goes into an install container
    that has network access. The container runs the install command for the lockfile it finds:
    - `package-lock.json`: `npm ci`
-   - `pnpm-lock.yaml`: `pnpm install --frozen-lockfile`
-   - `yarn.lock`: `yarn install --immutable`
+   - `pnpm-lock.yaml`: `corepack pnpm install --frozen-lockfile`
+   - `yarn.lock`: `corepack yarn install --immutable` with a `.yarnrc.yml` (Yarn 2 and later),
+     else `--frozen-lockfile`
+
+   A `package.json` without a lockfile blocks the run: an install without one isn't repeatable.
 
    Install scripts run, because many packages need them (esbuild, for example). Only the
    project's own files are in that container, with no agent involved and no secrets.
-2. **Cache it.** The installed tree is kept under `~/.specloop/deps/<hash>/`, where the hash covers
-   the manifests, the lockfile and the image. The next run with the same lockfile skips the install.
+2. **Cache it.** The installed tree is kept under `.specloop/deps/<hash>/` in the server's folder
+   (`SPECLOOP_DEPS_DIR` changes it), where the hash covers the manifests, the lockfile and the
+   image. The next run with the same lockfile skips the install.
 3. **Give each workspace a read-only copy.** Each workspace gets the cached `node_modules`
    folders as a hardlinked copy, mounted read-only in the container. Agent code can't change
-   dependencies, and a monorepo's links between its own packages keep working.
+   dependencies, and a monorepo's links between its own packages keep working. Vite and Vitest
+   write to `node_modules/.vite-temp` and `node_modules/.vite` while they run, so those two
+   folders are each workspace's own, empty and writable. They aren't hardlinked, so a write there
+   can't reach the cache.
 
 **The image.** Native packages are built for glibc far more often than for Alpine's musl, so
 project mode uses a Debian-based image (`node:<major>-bookworm-slim`). The major version comes
-from the project's `node` setting, else `engines.node` or `.nvmrc`, else 22.
+from the project's `node` setting, else `.nvmrc`, else 22. (`engines.node` is a range, not a
+version, so it isn't used.)
 
 **No new dependencies in 3a.** The builder can't edit `package.json`. If the feature needs a new
-package, you add it to the project first and commit, then run. The validator warns when the plan's
-**Primary Dependencies** names a package that isn't in any `package.json`.
+package, you add it to the project first and commit, then run. A validator warning for a plan whose
+**Primary Dependencies** names a package that isn't installed is left for later.
 
 ### The project's toolchain
 
 `typescript-vitest` gets a project mode. The loop is unchanged; what each part uses changes:
 
 - **Seed files:** none. The project has its own config.
-- **Named checks:** from the project's `checks` setting. Otherwise they come from the
-  `package.json` scripts named `typecheck`, `test` and `lint`, run through the project's package
-  manager. A project without a `typecheck` script gets `tsc --noEmit -p .`. They are still names,
-  never arbitrary shell.
+- **Named checks:** from the project's `checks` setting. Otherwise `typecheck` is
+  `npx tsc --noEmit -p .` when there's a `tsconfig.json`, and `test` is
+  `npx vitest run --reporter=dot --passWithNoTests`, both run in the package the acceptance tests
+  are in. The proposal used the `package.json` scripts through the project's package manager, but
+  pnpm and Yarn come through corepack, which downloads them, and the sandbox has no network. The
+  builder still calls checks by name, never with arbitrary shell.
 - **Acceptance tests run with the project's own vitest config**, so path aliases, setup files
-  and environments such as `jsdom` apply. specloop writes a small config in the verify sandbox. It
-  extends the project's config and widens `include` to the feature's acceptance folder, so the
-  tests run even when the project's include patterns don't cover that folder.
+  and environments such as `jsdom` apply. specloop writes `vitest.specloop.config.mjs` in the
+  verify sandbox. It imports the project's config and adds the feature's acceptance folder to
+  `include`, so the tests run even when the project's include patterns don't cover that folder.
+  (Vitest has no command-line flag for that.) The builder can't write a file by that name.
 - **Results per test.** The whole suite runs with vitest's JSON reporter, so specloop can compare
   results test by test with the base commit.
 
@@ -191,9 +204,10 @@ project's `acceptanceDir` setting (see [open question 3](#open-questions)).
 2. **Red check at the base commit.** Each acceptance test runs against the project without the
    feature.
    - **Fails:** expected.
-   - **Doesn't load** because a module it imports doesn't exist at the base commit: expected,
-     because the feature adds it. `missingSource` matches only paths that aren't in the base
-     commit, so a test that imports an existing module by a wrong path is still broken.
+   - **Doesn't load** because a module it imports doesn't exist: expected, because the feature
+     may add it. As in empty mode, any "module not found" counts, so a test that imports an
+     existing module by a wrong path also gets here; it then fails every verify, and the builder
+     is told the module is missing.
    - **Any other load error:** the test is broken and goes back to the test agent, as today.
    - **Passes:** reported as **already holds**. Today such a test is reported as passing without
      code. In an existing repo, a test that passes before the feature exists may test nothing, or it
@@ -214,20 +228,23 @@ project's `acceptanceDir` setting (see [open question 3](#open-questions)).
      anyway, because they're the project's.
    - **Typecheck errors.**
 
-`RunResult` gains `regressions` and the baseline counts. A run that ends with regressions has status
-`failed`. The verify event says why.
+`RunResult` gains `regressions`, `changes` and `acceptanceTests`; the baseline counts are in the
+`baseline` event. A run that ends with regressions has status `failed`, and each `verify` event
+lists them.
 
 ### What a run produces
 
 - **Snapshots of changed files only.** After each build, specloop saves the files added, changed or
   deleted since the base commit, not the whole project.
-- **A diff against the base commit.** specloop computes it on the host by comparing the final
-  workspace with the base commit's files. Nothing in the workspace decides what the diff is: there
-  is no `.git` folder in it, and agent commands can't change the host's view.
+- **A diff against the base commit.** specloop computes it on the host from the files the builder
+  wrote or deleted through its tools, compared with the base commit's files. Files that commands
+  create (a build output, a cache) aren't in it, and nothing in the workspace decides what the diff
+  is: there is no `.git` folder in it.
 - **The acceptance tests**, saved as today.
-- **In the dashboard:** a run's code view shows each build against the base commit (`diff.ts` already
-  diffs one build against the next). A new panel lists regressions and tests that fail at the base
-  commit.
+- **In the dashboard:** a run's code view shows the files each build changed, and the diff from one
+  build to the next. The run page names the base commit, and a **The project's tests** panel lists
+  the tests that fail at the base commit and the ones the latest build broke. A passed run has
+  **Download patch** and **Patch with acceptance tests**.
 - **`GET /runs/:id/patch`** returns the final build as a patch that `git apply` accepts at the
   base commit. With `?tests=1`, the patch also adds the acceptance tests under
   `<acceptanceDir>/<feature-id>/`.
@@ -287,10 +304,10 @@ New project settings. All of them apply only with `code: "project"`.
 |---|---|---|
 | `code` | `empty`: start from nothing, as today. `project`: start from the project at `HEAD` | `empty` |
 | `acceptanceDir` | Where each feature's acceptance tests go, relative to `root` | `tests/acceptance` |
-| `checks` | Named commands for the builder: `{ "typecheck": "…", "test": "…" }` | The `typecheck`, `test` and `lint` scripts |
+| `checks` | Named commands for the builder: `{ "typecheck": "…", "test": "…" }` | `typecheck` (`tsc`, with a `tsconfig.json`) and `test` (`vitest`) |
 | `exclude` | Globs left out of the snapshot, besides the built-in list | none |
 | `protect` | Globs the builder can't change, besides the built-in list | none |
-| `node` | Node major version for the sandbox | `engines.node`, `.nvmrc`, else 22 |
+| `node` | Node major version for the sandbox, or `auto` | `auto`: `.nvmrc`, else 22 |
 | `suiteTimeoutSec` | How long one run of the whole suite may take | 600 |
 
 The package manager comes from the lockfile, not from a setting. The token budget default (3M)
@@ -299,11 +316,11 @@ the expectation.
 
 ## Phases
 
-1. **3a: build on the project's code.** Covers:
+1. **3a: build on the project's code** (built). Covers:
    - the snapshot at a commit, the dependency install and cache, and the Debian image
    - the project toolchain, the new tools, and the protected paths
    - the baseline, regressions, and changed-file snapshots
-   - the diff view and `GET /runs/:id/patch`
+   - the patch, `GET /runs/:id/patch`, and the run page's base commit and project tests panel
    - `contracts/` and `data-model.md` in the prompts, and the validator warnings
 
    The output is a patch you apply yourself.

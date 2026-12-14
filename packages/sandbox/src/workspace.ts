@@ -52,6 +52,15 @@ export class Workspace {
     return readFile(full, "utf8");
   }
 
+  /** Deletes a file. Refuses a symlink, like read and write. */
+  async delete(rel: string): Promise<void> {
+    const full = this.resolve(rel);
+    const st = await lstat(full);
+    if (st.isSymbolicLink()) throw new PathEscapeError(rel);
+    if (!st.isFile()) throw new Error(`Not a file: ${rel}`);
+    await rm(full);
+  }
+
   async exists(rel: string): Promise<boolean> {
     return lstat(this.resolve(rel)).then(
       () => true,

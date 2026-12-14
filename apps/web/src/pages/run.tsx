@@ -8,7 +8,7 @@ import { type Connection, useLoad, useNow, useRunEvents } from "../hooks.js";
 import { Link, navigate, useLocation } from "../router.js";
 import { deriveRun, isStep, latestVerify, type RunView } from "../run-model.js";
 import { ClauseDrawer } from "./clause-drawer.js";
-import { ClausesTable, Crumbs, fmtT, Outcome, Pipeline, type TimelineFilter, TimelineFilters, TimelineRow, tokensText } from "./run-parts.js";
+import { ClausesTable, Crumbs, fmtT, Outcome, Pipeline, ProjectSuitePanel, type TimelineFilter, TimelineFilters, TimelineRow, tokensText } from "./run-parts.js";
 
 export function RunPage({ id }: { id: string }) {
   const { query } = useLocation();
@@ -155,6 +155,15 @@ export function LiveView({
               <dd>{view.sandbox}</dd>
             </div>
           )}
+          {meta.code === "project" && meta.baseCommit && (
+            <div>
+              <dt>builds on</dt>
+              <dd title={meta.dirty ? "The project had uncommitted changes when the run started. They aren't part of the run." : meta.baseCommit}>
+                <span className="mono">{meta.baseCommit.slice(0, 7)}</span>
+                {meta.dirty ? " · uncommitted changes left out" : ""}
+              </dd>
+            </div>
+          )}
         </dl>
         <div className="btns">
           <button type="button" className="btn" onClick={stop} disabled={stopping}>
@@ -211,6 +220,7 @@ export function LiveView({
         <aside className="side">
           <AgentsPanel view={view} />
           <FeedbackPanel view={view} />
+          <ProjectSuitePanel view={view} />
           <IsolationPanel view={view} />
           <section className="panel pad">
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 8 }}>
@@ -236,12 +246,15 @@ function AgentsPanel({ view }: { view: RunView }) {
   const t = view.tests.at(-1);
   const b = view.builds.at(-1);
   const testTurns = view.tests.reduce((n, r) => n + (r.turns ?? 0), 0);
-  const testText = !t ? "Waiting · writes tests/ only" : t.state === "working" ? "Working · writes tests/ only" : `Done · ${plural(testTurns, "turn")} · writes tests/ only`;
+  // On existing code the test agent writes only the feature's acceptance tests, and the builder changes the project.
+  const writesTests = view.project ? "writes acceptance tests only" : "writes tests/ only";
+  const writesCode = view.project ? "changes the project, not its tests" : "writes src/ only";
+  const testText = !t ? `Waiting · ${writesTests}` : t.state === "working" ? `Working · ${writesTests}` : `Done · ${plural(testTurns, "turn")} · ${writesTests}`;
   const buildText = !b
-    ? "Waits for the hidden tests · writes src/ only"
+    ? `Waits for the hidden tests · ${writesCode}`
     : b.state === "working"
-      ? `Attempt ${b.iteration} · working · writes src/ only`
-      : `Attempt ${b.iteration} done · ${plural(b.turns ?? 0, "turn")} · writes src/ only`;
+      ? `Attempt ${b.iteration} · working · ${writesCode}`
+      : `Attempt ${b.iteration} done · ${plural(b.turns ?? 0, "turn")} · ${writesCode}`;
   return (
     <section className="panel pad">
       <h2 className="panel-title" style={{ marginBottom: 14 }}>
@@ -289,6 +302,17 @@ function FeedbackPanel({ view }: { view: RunView }) {
               {r.failures.length > 0 && `\n${r.failures.join("\n")}`}
             </div>
           ))}
+          {(fb.regressions ?? []).map((r) => (
+            <div key={r.name}>
+              <span className="tone-bad">regression · {r.name}</span>
+              {`\n${r.message}`}
+            </div>
+          ))}
+          {fb.typecheck === false && (
+            <div>
+              <span className="tone-bad">the project doesn't typecheck</span>
+            </div>
+          )}
         </div>
       ) : (
         <div className="dim" style={{ fontSize: 13 }}>
@@ -306,7 +330,9 @@ function IsolationPanel({ view }: { view: RunView }) {
         Isolation
       </h2>
       <p className="dim" style={{ margin: "0 0 12px", fontSize: 12 }}>
-        The test agent writes only tests/, the builder only src/, and the builder can't read tests/. Tool calls that were refused:
+        {view.project
+          ? "The test agent writes only the feature's acceptance tests. The builder can't read them, and can't change the project's tests, its package and test config, or the specs. Tool calls that were refused:"
+          : "The test agent writes only tests/, the builder only src/, and the builder can't read tests/. Tool calls that were refused:"}
       </p>
       <div className="stack" style={{ fontSize: 13 }}>
         {view.refused.map((r) => (
@@ -428,11 +454,12 @@ export function ReplayView({
         <Stat label="Clauses" value={total ? `${passed ?? 0} / ${total}` : "–"} color={meta.state === "passed" ? "var(--green)" : total ? "var(--orange)" : undefined} />
         <Stat label="Duration" value={clock(duration, true)} />
         <Stat label="Tokens" value={num(tokenSum(meta.result?.tokens ?? full.tokens))} />
-        <Stat label="Tests passing without code" value={vacuous} color={vacuous ? "var(--yellow)" : undefined} />
+        <Stat label={full.project ? "Tests that already pass" : "Tests passing without code"} value={vacuous} color={vacuous ? "var(--yellow)" : undefined} />
         <Stat label="Refused calls" value={full.refused.length} color={full.refused.length ? "var(--orange)" : undefined} />
       </section>
 
       <Outcome meta={meta} view={full} />
+      <ProjectSuitePanel view={full} />
 
       {steps.length > 0 && (
         <section className="panel pad" aria-label="Replay controls" style={{ display: "flex", flexDirection: "column", gap: 12, padding: "16px 18px" }}>

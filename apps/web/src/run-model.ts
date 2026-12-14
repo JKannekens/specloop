@@ -1,4 +1,4 @@
-import type { AgentName, AgentStop } from "@specloop/agents";
+import type { AgentName, AgentStop, SuiteFailure } from "@specloop/agents";
 import type { ClauseResult, Issue, VerificationSummary } from "@specloop/core";
 import type { StoredEvent } from "./api.js";
 import { num, percent, plural, timeOfDay, tokenSum } from "./format.js";
@@ -37,6 +37,10 @@ export interface AgentRound {
 export interface BuildRound extends AgentRound {
   checks: { check: string; passed: boolean }[];
   verify?: VerificationSummary;
+  /** A run on existing code: the project's tests that passed at the base commit and failed in this verify. */
+  regressions?: SuiteFailure[];
+  /** A run on existing code: whether the project still typechecked, when it did at the base commit. */
+  typecheck?: boolean;
   /** The verify event's seq, to jump to it in replay. */
   verifySeq?: number;
 }
@@ -83,7 +87,14 @@ export interface RunView {
   end?: { status: string; iterations: number; tokens: { input: number; output: number } };
   clauses: ClauseRow[];
   /** What the builder was told after the latest failing verify: clause results only, never test source. */
-  feedback?: { iteration: number; results: ClauseResult[] };
+  feedback?: { iteration: number; results: ClauseResult[]; regressions?: SuiteFailure[]; typecheck?: boolean };
+  /** A run on the project's existing code: where it started, and the project's suite there. */
+  project?: {
+    commit?: string;
+    files?: number;
+    depsCached?: boolean;
+    baseline?: { passed: number; failed: number; failing: string[]; typecheck?: boolean };
+  };
   timeline: TimelineEntry[];
 }
 
@@ -155,6 +166,25 @@ export function deriveRun(events: readonly StoredEvent[]): RunView {
         v.limits = e.limits;
         add(e, "system", `run started · ${plural(e.targets.length, "target clause")}`);
         break;
+      case "prepare":
+        v.project ??= {};
+        if (e.step === "snapshot") {
+          if (e.commit) v.project.commit = e.commit;
+          if (e.files !== undefined) v.project.files = e.files;
+          add(e, "system", `project at ${e.commit?.slice(0, 7) ?? "its commit"}${e.files !== undefined ? ` · ${plural(e.files, "file")}` : ""}`);
+        } else {
+          if (e.cached !== undefined) v.project.depsCached = e.cached;
+          add(e, "system", `dependencies ${e.cached ? "from the cache" : `installed in ${e.seconds} s`}`);
+        }
+        break;
+      case "baseline": {
+        v.project ??= {};
+        const { type: _t, at: _at, seq: _s, seconds: _sec, ...baseline } = e;
+        v.project.baseline = baseline;
+        const tc = e.typecheck === false ? " · doesn't typecheck" : "";
+        add(e, "system", `project's tests before the feature · ${e.passed} pass, ${e.failed} fail${tc}`, e.failed || e.typecheck === false ? "warn" : "");
+        break;
+      }
       case "blocked":
         v.blocked = e.issues;
         add(e, "system", `⊘ blocked · ${plural(e.issues.length, "open issue")}`, "bad");
@@ -218,7 +248,14 @@ export function deriveRun(events: readonly StoredEvent[]): RunView {
       case "vacuous-tests":
         vacuous = e.clauses;
         v.red = { state: "done", vacuous };
-        add(e, "system", `! red check: ${e.clauses.join(", ")} ${e.clauses.length === 1 ? "passes" : "pass"} without code`, "warn");
+        add(
+          e,
+          "system",
+          v.project
+            ? `! red check: ${e.clauses.join(", ")} already ${e.clauses.length === 1 ? "passes" : "pass"} before the feature`
+            : `! red check: ${e.clauses.join(", ")} ${e.clauses.length === 1 ? "passes" : "pass"} without code`,
+          "warn",
+        );
         break;
       case "tests-broken":
         broken = e.clauses;
@@ -227,11 +264,21 @@ export function deriveRun(events: readonly StoredEvent[]): RunView {
         break;
       case "verify": {
         const build = v.builds.find((b) => b.iteration === e.iteration);
-        if (build) Object.assign(build, { verify: e.summary, verifySeq: e.seq });
+        const regressions = e.regressions ?? [];
+        if (build) {
+          Object.assign(build, { verify: e.summary, verifySeq: e.seq });
+          if (e.regressions) build.regressions = e.regressions;
+          if (e.typecheck !== undefined) build.typecheck = e.typecheck;
+        }
         const failing = e.summary.results.filter((r) => r.status !== "passed");
-        if (failing.length) v.feedback = { iteration: e.iteration, results: failing };
+        if (failing.length || regressions.length || e.typecheck === false) {
+          v.feedback = { iteration: e.iteration, results: failing, ...(regressions.length ? { regressions } : {}), ...(e.typecheck === false ? { typecheck: false } : {}) };
+        }
         const failed = failing.length ? ` · ${failing.map((r) => r.id).join(", ")} failed` : "";
-        add(e, "system", `verify #${e.iteration} · ${e.summary.passed}/${e.summary.total} passed${failed}`, e.summary.allPassed ? "ok" : "bad", "verify");
+        const broke = regressions.length ? ` · ${plural(regressions.length, "regression")}` : "";
+        const tc = e.typecheck === false ? " · doesn't typecheck" : "";
+        const ok = e.summary.allPassed && !regressions.length && e.typecheck !== false;
+        add(e, "system", `verify #${e.iteration} · ${e.summary.passed}/${e.summary.total} passed${failed}${broke}${tc}`, ok ? "ok" : "bad", "verify");
         break;
       }
       case "run-end":

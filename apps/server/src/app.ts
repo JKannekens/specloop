@@ -167,6 +167,23 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   });
 
   /**
+   * A run on existing code: its change against the base commit, as a patch for `git apply`.
+   * With ?tests=1 it also adds the feature's acceptance tests to the project.
+   */
+  app.get<{ Params: { id: string }; Querystring: { tests?: string } }>("/runs/:id/patch", async (req, reply) => {
+    const m = store.get(req.params.id);
+    if (!m) return reply.code(404).send(RUN_NOT_FOUND);
+    const patch = await store.patch(m.id, req.query.tests === "1");
+    if (patch === undefined) return reply.code(404).send({ error: "This run has no patch" });
+    const name = `${m.feature}-${m.id.slice(0, 8)}${req.query.tests === "1" ? "-with-tests" : ""}.patch`;
+    return reply
+      .type("text/x-diff; charset=utf-8")
+      .header("X-Content-Type-Options", "nosniff")
+      .header("Content-Disposition", `attachment; filename="${name}"`)
+      .send(patch);
+  });
+
+  /**
    * Run events. With `Accept: text/event-stream` this is a Server-Sent Events stream:
    * past events first, then live ones, ending with an `end` event when the run finishes.
    * Reconnects resume from the `Last-Event-ID` header (or ?after=N). Without SSE, returns JSON.
