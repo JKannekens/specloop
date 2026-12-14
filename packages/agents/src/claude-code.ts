@@ -303,11 +303,15 @@ export class ClaudeCodeLoop implements AgentLoop {
           return;
         }
         if (type === "rate_limit_event") {
-          const info = planUsage(obj(m.rate_limit_info));
+          const raw = obj(m.rate_limit_info);
+          const info = planUsage(raw);
           if (!info) return;
           events?.onPlanUsage?.(info);
-          // Past the limit Claude Code would wait for hours or spend usage credits. Stop instead.
-          if (info.status === "rejected") end({ stop: "rate-limited", ...(info.resetsAt ? { resetsAt: info.resetsAt } : {}) });
+          // Past the limit Claude Code would wait for hours, or go on with usage credits if they are
+          // on (`isUsingOverage`), which would be billed. Stop instead.
+          if (info.status === "rejected" || raw.isUsingOverage === true) {
+            end({ stop: "rate-limited", ...(info.resetsAt ? { resetsAt: info.resetsAt } : {}) });
+          }
           return;
         }
         if (type === "assistant") {

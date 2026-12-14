@@ -1,10 +1,10 @@
 # Design: Claude Code backend
 
-Status: phase 1 is built and tested against a fake `claude`. The first smoke run on a real
-subscription stopped at the start check, before the agent did anything: `--safe-mode` had dropped
-specloop's tool server. That is fixed, and the fix was checked against the real Claude Code for free
-(see [Smoke run 1](#smoke-run-1)). A second smoke run is next, with the user's approval. The server
-README documents [the backend as built](../../apps/server/README.md#claude-code-backend).
+Status: phase 1 is built. On a real Pro subscription, `01-slugify` passed all three clauses in one
+build, in 41 seconds ([Smoke run 2](#smoke-run-2)). The first smoke run had stopped at the start
+check, before the agent did anything, because `--safe-mode` dropped specloop's tool server
+([Smoke run 1](#smoke-run-1)). Phase 2 is next. The server README documents
+[the backend as built](../../apps/server/README.md#claude-code-backend).
 
 ## Why
 
@@ -343,12 +343,15 @@ hold the queue.
   assistant message's `usage` as it arrives. When `budget.exceeded`, it stops the process and the
   attempt ends with `budget`. That is the same rule as `runAgent`, which checks before each model
   call. Either way one call can go over.
-- **Count each model call once.** Claude Code can write one model response as several `assistant`
-  lines that share a `message.id`. specloop counts usage once per id. The smoke run confirms how
-  usage repeats across those lines.
+- **Count each model call once.** Claude Code writes one model response as several `assistant`
+  lines, one per content block, that share a `message.id` and repeat the same `usage`. specloop
+  counts usage once per id. That `usage` is the response's opening figure: its input is right, but
+  its output is 3 to 24 tokens whatever the response wrote. Output tokens reach the budget only with
+  the `result`, at the end of each attempt (smoke run 2).
 - **Reconcile at the end.** The `result` message's `modelUsage` has "per-model totals ...
   including the main loop, subagents, and internal calls such as compaction". If it adds up to
   more than the streamed usage, specloop adds the difference, so the budget counts every call.
+  Given the opening-figure `usage` above, this is where every attempt's output tokens are counted.
 - **Dollars.** `result.total_cost_usd` is an estimate at API list prices. For subscribers the docs
   say "the session cost figure isn't relevant for billing purposes". specloop records it as the
   list-price equivalent, so a run on either backend can be compared. On the subscription the
@@ -412,9 +415,9 @@ What specloop does:
 
 - **Never spend past the limit.** If usage credits are on, a run past the limit is billed as extra
   usage, which is the thing this backend exists to avoid. The setup docs tell the user to leave
-  usage credits off. When a `rate_limit_event` has `status: "rejected"`, or says credits are
-  needed, specloop stops the attempt. The run ends with a new status, `rate-limited`, with the
-  reset time.
+  usage credits off. When a `rate_limit_event` has `status: "rejected"`, or `isUsingOverage:
+  true` (credits are paying for the run), specloop stops the attempt. The run ends with a new
+  status, `rate-limited`, with the reset time.
 - **Never sit and wait.** Claude Code can wait for the reset and then continue. specloop stops
   instead, so a run never holds the queue for hours without anyone seeing it.
 - **Show it.** The dashboard shows `plan-usage` events, for example "5-hour limit 80% used, resets
@@ -622,6 +625,40 @@ Not verified: that `CLAUDE_CODE_DISABLE_CLAUDE_MDS` keeps a CLAUDE.md out. Claud
 while building a request, which neither `init` nor the debug log shows. In practice the working
 folder is an empty temp folder and the user has no `~/.claude/CLAUDE.md`.
 
+## Smoke run 2
+
+The same run after the fix. It passed: the test agent wrote one test per clause, the builder wrote
+`src/index.ts` and its own tests, ran `typecheck` and `own_tests` in the Docker sandbox, and all
+three clauses passed in the first build.
+
+| | |
+|---|---|
+| Time | 41 s (the API eval's slugify runs: 28 s) |
+| Tokens | 29,956 input (cache reads and writes included), 3,045 output |
+| Turns | test agent 3, builder 5 (Claude Code counts 5 and 7) |
+| List-price equivalent | $0.058 + $0.076 = $0.13, Claude Code's own estimate. Not billed |
+| Plan usage | the 5-hour window went from 91% to 92% used |
+
+The plan was already at 91% of its 5-hour window from the user's other Claude use when the run
+started, so Claude Code reported `allowed_warning` throughout. One easy run used about one
+percentage point. `utilization` comes in whole points, so that is rough. The API evals' $0.06 for
+this case was measured without the constitution, and one run is too few to say whether Claude Code
+uses more tokens per run.
+
+What else it showed:
+
+- Opus 5.5 at `--effort high` runs on Pro. The responses had thinking blocks.
+- The test agent wrote its three test files in one response, as three parallel `write_file` calls.
+  The builder ran `typecheck` and `own_tests` in parallel. The tool server handled both.
+- `rate_limit_event` carries `rateLimitType` (`five_hour`), `overageStatus` (`rejected` here,
+  because usage credits are off), `isUsingOverage` and `unifiedWindows` as well as `status`,
+  `resetsAt` (seconds) and `utilization`. After this run specloop also stops when
+  `isUsingOverage` is true.
+- Built-in plugins differ between sessions: the test agent's session had `cc-plugin-easel`, and the
+  builder's didn't.
+- New stream messages specloop ignores: `system`/`thinking_tokens` (an estimate while the model
+  thinks).
+
 ## Open questions for the smoke run
 
 1. ~~Does `system`/`init` arrive before the first model request?~~ Yes: in smoke run 1 and behind
@@ -630,9 +667,13 @@ folder is an empty temp folder and the user has no `~/.claude/CLAUDE.md`.
    `--restricted` with environment switches (see [Smoke run 1](#smoke-run-1)).
 3. ~~What does `apiKeySource` say on a subscription login?~~ `"none"`, as the CLI's own schema
    says; smoke run 1 confirmed it.
-4. Does `claude -p` write `rate_limit_event` messages to `stream-json`, as the SDK does?
-5. Does one model response arrive as several `assistant` lines, and does `usage` repeat across
-   them?
-6. Does `--system-prompt-file` work with a subscription login, or must the prompt be appended?
-7. When a response hits its output limit in the middle of a `write_file` call, does Claude Code
-   still send the cut-off call? `runAgent` refuses such calls today.
+4. ~~Does `claude -p` write `rate_limit_event` messages to `stream-json`?~~ Yes, with the fields
+   listed under [Smoke run 2](#smoke-run-2).
+5. ~~Does one model response arrive as several `assistant` lines, and does `usage` repeat?~~ Yes,
+   one line per content block, with the same `usage`, whose output count is only the opening
+   figure. specloop counts it once and takes output tokens from the `result`.
+6. ~~Does `--system-prompt-file` work with a subscription login?~~ Yes. Both agents followed
+   specloop's own prompts.
+7. Still open: when a response hits its output limit in the middle of a `write_file` call, does
+   Claude Code still send the cut-off call? `runAgent` refuses such calls today. No response came
+   near the limit in smoke run 2.
