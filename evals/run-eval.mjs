@@ -12,6 +12,12 @@
 //   SPECLOOP_EVAL_EXECUTOR=local      run tests on the host instead of Docker
 //   SPECLOOP_EVAL_LLM=oracle|null     scripted models for checking the harness (no API calls)
 //   SPECLOOP_EVAL_CONSTITUTION=off    withhold the eval project's constitution from the agents
+//   SPECLOOP_CLAUDE_BIN=PATH          the Claude Code binary for --backend claude-code (default: claude)
+//
+// --backend claude-code runs the agents in Claude Code on the Claude subscription it is signed in
+// with, instead of API credit (docs/design/claude-code-backend.md). It uses plan usage: run a small
+// subset (SPECLOOP_EVAL_CASES), in a variant of its own, never baseline. Cases run one at a time,
+// and the pass stops at the first case that meets the plan's limit; resume re-runs it.
 //
 // Structural properties this encodes (so you don't have to remember them):
 //   - parameterized by --variant / --model / --reps (no hardcoded A/B pair)
@@ -37,7 +43,7 @@ import { createHash } from 'node:crypto';
 import { closeSync, constants as FS, existsSync, fstatSync, ftruncateSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, writeFileSync, writeSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CLAUDE_DEFAULTS, ClaudeLLM } from '@specloop/agents';
+import { CLAUDE_DEFAULTS, ClaudeCodeLoop, claudeCodeStatus, ClaudeLLM } from '@specloop/agents';
 import { DockerExecutor, LocalExecutor } from '@specloop/sandbox';
 import { EVALS_DIR, loadCases as loadEvalCases } from './src/cases.ts';
 import { gradeRun } from './src/grade.ts';
@@ -151,6 +157,7 @@ const executor = process.env.SPECLOOP_EVAL_EXECUTOR === 'local'
   ? new LocalExecutor(join(EVALS_DIR, '../packages/sandbox'))
   : new DockerExecutor();
 const scripted = process.env.SPECLOOP_EVAL_LLM;
+const claudeBin = process.env.SPECLOOP_CLAUDE_BIN || 'claude';
 const constitutionMode = process.env.SPECLOOP_EVAL_CONSTITUTION ?? 'on';
 if (!['on', 'off'].includes(constitutionMode)) throw new Error(`SPECLOOP_EVAL_CONSTITUTION must be on or off, got ${constitutionMode}`);
 if (scripted && !['oracle', 'null'].includes(scripted)) throw new Error(`SPECLOOP_EVAL_LLM must be oracle or null, got ${scripted}`);
@@ -177,10 +184,13 @@ async function loadCases() {
 async function runCase(input, ctx) {
   const c = input.evalCase;
   const model = ctx.model ?? CLAUDE_DEFAULTS.model;
-  const llm = scripted === 'oracle' ? oracleLLM(c) : scripted === 'null' ? nullLLM(c) : new ClaudeLLM({ model });
+  // The same model and effort on both backends; Claude Code runs the loop on the subscription.
+  const agents = ctx.backend === 'claude-code'
+    ? { loop: new ClaudeCodeLoop({ model, effort: CLAUDE_DEFAULTS.effort, bin: claudeBin }) }
+    : { llm: scripted === 'oracle' ? oracleLLM(c) : scripted === 'null' ? nullLLM(c) : new ClaudeLLM({ model }) };
   // Stop starting model calls 3 minutes before the case ceiling, leaving time to grade.
   const deadline = ctx.timeoutS > 0 ? Date.now() + Math.max(60, ctx.timeoutS - 180) * 1000 : undefined;
-  const run = await runSpecloop(c, { llm, executor, ...(scripted ? {} : { expectModel: model }), ...(deadline ? { deadline } : {}) });
+  const run = await runSpecloop(c, { ...agents, executor, ...(scripted ? {} : { expectModel: model }), ...(deadline ? { deadline } : {}) });
   return {
     // No pairwise grading, so nothing to freeze under baseline/ref.
     transcript: run.transcript,
@@ -209,6 +219,7 @@ async function gradeCase(input, run, ref, ctx) {
 function perfFrom(run, g) {
   const r = run.run;
   return {
+    backend: r.backend,
     specloop_status: r.specloop.status,
     iterations: r.specloop.iterations,
     clauses_passed: r.specloop.clausesPassed,
@@ -226,7 +237,7 @@ function perfFrom(run, g) {
 function parseArgs(argv) {
   const a = { flow: '.claude/hillclimb/specloop', variant: 'baseline',
               model: undefined, reps: 1, concurrency: 4, timeoutS: 3600,
-              approveHarness: false };
+              approveHarness: false, backend: 'api' };
   // A flag at the end of argv would otherwise consume undefined - which for
   // --model equals the default and silently disables the served-model check.
   const val = (i) => { if (argv[i] === undefined) { eprint(`missing value for ${argv[i - 1]}`); usage(); process.exit(2); } return argv[i]; };
@@ -239,6 +250,7 @@ function parseArgs(argv) {
     else if (k === '--concurrency') a.concurrency = +val(++i);
     else if (k === '--timeout-s') a.timeoutS = +val(++i);
     else if (k === '--approve-harness') a.approveHarness = true;
+    else if (k === '--backend') a.backend = val(++i);
     else if (k === '-h' || k === '--help') { usage(); process.exit(0); }
     else { eprint(`unknown argument: ${k}`); usage(); process.exit(2); }
   }
@@ -249,6 +261,18 @@ function parseArgs(argv) {
     eprint(`--variant must be 'baseline' or 'v<N>', got '${a.variant}'`);
     usage(); process.exit(2);
   }
+  if (!['api', 'claude-code'].includes(a.backend)) {
+    eprint(`--backend must be 'api' or 'claude-code', got '${a.backend}'`);
+    usage(); process.exit(2);
+  }
+  if (a.backend === 'claude-code') {
+    // Claude Code's loop differs from specloop's own, so its numbers get a variant of their own.
+    if (a.variant === 'baseline') { eprint('--backend claude-code needs its own --variant v<N>, never baseline'); process.exit(2); }
+    if (scripted) { eprint('SPECLOOP_EVAL_LLM scripts the API backend; it does not combine with --backend claude-code'); process.exit(2); }
+    // One subscription, one case at a time: the limit is per account.
+    if (a.concurrency > 1) eprint(`note: --backend claude-code runs one case at a time (--concurrency ${a.concurrency} ignored)`);
+    a.concurrency = 1;
+  }
   if (!Number.isFinite(a.timeoutS) || a.timeoutS < 0
       || a.timeoutS * 1000 > 2147483647 // setTimeout clamps >2^31-1 ms to 1 ms - the ceiling would fire instantly
       || !Number.isInteger(a.reps) || a.reps < 1
@@ -256,7 +280,7 @@ function parseArgs(argv) {
   return a;
 }
 function usage() {
-  eprint('usage: tsx evals/run-eval.mjs --flow DIR --variant ID [--model ID] [--reps N] [--concurrency N] [--timeout-s N (0 = no ceiling)] [--approve-harness]');
+  eprint('usage: tsx evals/run-eval.mjs --flow DIR --variant ID [--model ID] [--reps N] [--concurrency N] [--timeout-s N (0 = no ceiling)] [--backend api|claude-code] [--approve-harness]');
 }
 
 // Harness integrity gate. The hillclimb loop gets this runner command
@@ -445,6 +469,12 @@ async function main() {
   }
   checkHarness(statePath, st, args.approveHarness);
   const ctx = { ...args, state: st };
+  if (args.backend === 'claude-code') {
+    // Free: `claude --version` and `claude auth status`, no model call.
+    const status = await claudeCodeStatus({ bin: claudeBin });
+    if (!status.ok) { eprint(`refusing to run: ${status.message}`); process.exit(2); }
+    eprint(`[${args.variant}] claude-code backend: Claude Code ${status.version}, on the Claude subscription it is signed in with`);
+  }
 
   // Resume: which (id, rep) pairs already have a row?
   const resultsPath = join(vdir, 'results.jsonl');
@@ -493,6 +523,8 @@ async function main() {
   eprint(`[${args.variant}] ${tasks.length} of ${cases.length * args.reps} (id,rep) to run`);
 
   let i = 0, ok = 0, fail = 0;
+  // Set when a case meets the Claude plan's limit: the rest would too, so no more are started.
+  let limited = null;
   const errorsPath = join(vdir, 'errors.jsonl');
   // A hard crash (power loss, ENOSPC) can leave a torn final line with no
   // trailing newline; the next append would merge two rows into one permanently
@@ -502,7 +534,7 @@ async function main() {
     if (tail && !tail.endsWith('\n')) appendFileNoFollow(p, '\n');
   }
   async function worker() {
-    while (i < tasks.length) {
+    while (i < tasks.length && !limited) {
       const { c, rep } = tasks[i++];
       const safeId = pathSafeId(c.id);
       const t0 = Date.now();
@@ -627,6 +659,7 @@ async function main() {
           latency_s: (Date.now() - t0) / 1000,
         }) + '\n');
         eprint(`  [${args.variant}] ${c.id} rep${rep} FAILED: ${e?.message || e}`);
+        if (e?.failure_class === 'rate_limited') limited = String(e?.message || e);
       }
     }
   }
@@ -649,6 +682,7 @@ async function main() {
   await Promise.all(Array.from({ length: Math.max(1, args.concurrency) }, worker));
   clearInterval(tick); progress();
   eprint(`[${args.variant}] done - ${ok} ok, ${fail} failed -> ${resultsPath}`);
+  if (limited) eprint(`[${args.variant}] stopped early: ${limited}. Run the same command after the reset to resume.`);
   process.exit(fail ? 1 : 0);
 }
 

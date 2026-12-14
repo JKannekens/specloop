@@ -4,13 +4,16 @@
  *
  *   pnpm selftest [case filters…] [--local]
  */
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { ClaudeCodeLoop } from "@specloop/agents";
 import { DockerExecutor, LocalExecutor, type Executor } from "@specloop/sandbox";
 import { EVALS_DIR, loadCases, type EvalCase } from "./cases.js";
 import { checkDocs, checkQuotes } from "./constitution.js";
 import { gradeRun, type Scores } from "./grade.js";
 import { RunError } from "./record.js";
-import { failingLLM, nullLLM, oracleLLM, runCase, vacuousLLM } from "./run-case.js";
+import { failingLLM, nullLLM, oracleLLM, referenceTestsFor, runCase, vacuousLLM } from "./run-case.js";
 
 const args = process.argv.slice(2);
 const executor: Executor = args.includes("--local")
@@ -97,6 +100,67 @@ for (const c of cases) {
     const ok = e instanceof RunError && e.failure_class === "api_error" && e.usage.input_tokens > 0;
     if (!ok) problems++;
     console.log(`${ok ? "✓" : "✗"} ${c.id.padEnd(16)} api-error  ${e instanceof RunError ? `${e.failure_class}, ${e.usage.input_tokens} input tokens carried` : String(e)}`);
+  }
+}
+
+// The claude-code backend, through the real ClaudeCodeLoop and tool server, with a fake Claude Code
+// CLI (packages/agents/test/fake-claude.mjs) in place of the real one: no model, no plan usage.
+{
+  const c = cases[0]!;
+  const tmp = await mkdtemp(join(tmpdir(), "specloop-selftest-cc-"));
+  const model = "claude-opus-5-5";
+  const loopFor = async (scenario: object) => {
+    const file = join(tmp, `scenario-${Math.random().toString(36).slice(2)}.json`);
+    await writeFile(file, JSON.stringify(scenario));
+    const fake = join(EVALS_DIR, "../packages/agents/test/fake-claude.mjs");
+    return new ClaudeCodeLoop({ model, effort: "high", bin: process.execPath, binArgs: [fake], env: { FAKE_CLAUDE_SCENARIO: file } });
+  };
+  const usage = { result: { modelUsage: { [model]: { inputTokens: 12, outputTokens: 900, cacheReadInputTokens: 2400, cacheCreationInputTokens: 300 } } } };
+  const targets = c.spec.clauses.filter((cl) => cl.kind === "acceptance");
+  try {
+    const oracle = await loopFor({
+      byRole: {
+        "test-agent": [
+          { text: "Writing the tests." },
+          ...targets.map((t) => ({ call: "write_file", input: { path: `tests/${t.id}.test.ts`, content: referenceTestsFor(c, t.id) } })),
+          { call: "finish", input: { summary: "Tests written." } },
+          usage,
+        ],
+        builder: [
+          ...Object.entries(c.solution).map(([path, content]) => ({ call: "write_file", input: { path, content } })),
+          { call: "finish", input: { summary: "Built." } },
+          usage,
+        ],
+      },
+    });
+    const run = await runCase(c, { loop: oracle, executor, expectModel: model });
+    const { scores } = await gradeRun(c, { src: run.src, tests: run.tests, specloopStatus: run.specloop.status }, executor);
+    const wrong: string[] = [];
+    if (run.backend !== "claude-code") wrong.push(`backend ${run.backend}`);
+    if (run.specloop.status !== "passed" || scores.ref_pass !== 1 || scores.test_valid !== 1) wrong.push(`status ${run.specloop.status}, ref_pass ${scores.ref_pass}`);
+    if (!(run.usage.cache_read_input_tokens === 4800 && run.usage.output_tokens === 1800 && run.llmCalls > 0)) wrong.push(`usage ${JSON.stringify(run.usage)}`);
+    if (run.model !== model) wrong.push(`served model ${run.model}`);
+    const systems = run.transcript.filter((t) => t.role === "system").map((t) => t.content);
+    if (!systems.every((t) => t.endsWith(`<constitution>\n${c.constitution!.trim()}\n</constitution>`))) wrong.push("constitution");
+    if (!run.transcript.some((t) => t.role === "tool_call") || !run.transcript.some((t) => t.role === "tool_result")) wrong.push("transcript");
+    problems += wrong.length;
+    console.log(`${wrong.length ? "✗" : "✓"} ${c.id.padEnd(16)} claude-code oracle  ${wrong.length ? wrong.join("; ") : `ref_pass=${scores.ref_pass} calls=${run.llmCalls} turns=${run.transcript.length}`}`);
+
+    // A case that meets the Claude plan's limit is an error to resume, never a score.
+    const limited = await loopFor({
+      steps: [{ raw: { type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: 1_900_000_000 } } }, { hang: true }],
+    });
+    try {
+      await runCase(c, { loop: limited, executor });
+      problems++;
+      console.log(`✗ ${c.id.padEnd(16)} claude-code limit   run did not throw`);
+    } catch (e) {
+      const ok = e instanceof RunError && e.failure_class === "rate_limited";
+      if (!ok) problems++;
+      console.log(`${ok ? "✓" : "✗"} ${c.id.padEnd(16)} claude-code limit   ${e instanceof RunError ? e.failure_class : String(e)}`);
+    }
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
   }
 }
 

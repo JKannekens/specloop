@@ -28,6 +28,8 @@ interface Row {
   specloop_status: string;
   iterations: number;
   tool_calls: number;
+  /** Missing on rows from before the claude-code backend: those ran on the API. */
+  backend?: "api" | "claude-code";
 }
 
 interface ErrorRow {
@@ -135,6 +137,14 @@ export function summarize(dir: string): string {
   const out: string[] = [];
   out.push(`Model: ${models.join(", ")}. ${cases.length} cases × ${reps} rep${reps === 1 ? "" : "s"} = ${rows.length} scored runs` +
     (openErrors.length ? `, ${openErrors.length} failed to run (${[...new Set(openErrors.map((e) => e.failure_class))].join(", ")})` : "") + ".");
+  if (rows.some((r) => r.backend === "claude-code")) {
+    out.push("");
+    out.push(
+      "Ran in Claude Code on a Claude subscription (`--backend claude-code`). Costs are what the tokens would cost at API list " +
+        "prices, not what was billed, and they price cache writes as 5-minute writes, where Claude Code writes 1-hour ones (2× instead of 1.25×). " +
+        "Compare with an API variant only for that reason.",
+    );
+  }
   out.push("");
   out.push(`| | ${groups.map(([g, sel]) => `${g} (${new Set(sel.map((r) => r.prompt_id)).size})`).join(" | ")} |`);
   out.push(`|---|${groups.map(() => "---").join("|")}|`);

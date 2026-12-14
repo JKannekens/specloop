@@ -1,14 +1,16 @@
 import { rm } from "node:fs/promises";
-import { runFeature, toolUse, text, type Block, type LLM, type LLMRequest, type RunEvent, type RunStatus } from "@specloop/agents";
+import { runFeature, toolUse, text, type AgentLoop, type Backend, type Block, type LLM, type LLMRequest, type RunEvent, type RunStatus } from "@specloop/agents";
 import { Workspace, type Executor } from "@specloop/sandbox";
 import type { EvalCase } from "./cases.js";
-import { RecordingLLM, RunError, type ApiUsage, type CallRecord, type Turn } from "./record.js";
+import { RecordingLLM, RecordingLoop, RunError, type ApiUsage, type CallRecord, type Turn } from "./record.js";
 
 export interface CaseRun {
   /** The builder's src/ and the test agent's tests/, as left at the end of the run. */
   src: Record<string, string>;
   tests: Record<string, string>;
   specloop: { status: RunStatus; iterations: number; vacuous: string[]; clausesPassed?: number; clausesTotal?: number };
+  /** Which loop ran the agents: specloop's own on the API, or Claude Code on a subscription. */
+  backend: Backend;
   transcript: Turn[];
   events: RunEvent[];
   model?: string;
@@ -16,7 +18,10 @@ export interface CaseRun {
   agentUsage: Record<"test-agent" | "builder", ApiUsage>;
   stop_reason: string | null;
   llmCalls: number;
-  /** One record per model call: agent, duration, stop reason, usage, served model. */
+  /**
+   * One record per model call: agent, duration, stop reason, usage, served model. On the
+   * claude-code backend, one per agent attempt.
+   */
   calls: CallRecord[];
   toolCalls: number;
   wallSeconds: number;
@@ -36,15 +41,15 @@ async function readTree(root: string, dir: string): Promise<Record<string, strin
  */
 export async function runCase(
   c: EvalCase,
-  opts: { llm: LLM; executor: Executor; expectModel?: string; deadline?: number },
+  opts: ({ llm: LLM; loop?: never } | { loop: AgentLoop; llm?: never }) & { executor: Executor; expectModel?: string; deadline?: number },
 ): Promise<CaseRun> {
-  const llm = new RecordingLLM(opts.llm, opts.deadline);
+  const llm = opts.loop ? new RecordingLoop(opts.loop, opts.deadline) : new RecordingLLM(opts.llm!, opts.deadline);
   const events: RunEvent[] = [];
   const t0 = Date.now();
   let result;
   try {
     result = await runFeature({
-      llm,
+      ...(llm instanceof RecordingLoop ? { loop: llm } : { llm }),
       executor: opts.executor,
       spec: c.spec,
       plan: c.plan,
@@ -79,6 +84,11 @@ export async function runCase(
   await Promise.all(
     [result.buildDir, result.testsDir].flatMap((d) => (d ? [rm(d, { recursive: true, force: true })] : [])),
   );
+  // Stopped at the Claude plan's limit: not a result, so the case is run again on resume.
+  if (result.status === "rate-limited") {
+    const when = result.resetsAt ? `; it resets at ${new Date(result.resetsAt).toISOString()}` : "";
+    throw new RunError(`Stopped at the Claude plan's usage limit${when}`, "rate_limited", llm.usage(), llm.servedModel());
+  }
 
   const v = result.verification;
   return {
@@ -90,13 +100,14 @@ export async function runCase(
       vacuous: result.vacuous,
       ...(v ? { clausesPassed: v.passed, clausesTotal: v.total } : {}),
     },
+    backend: llm instanceof RecordingLoop ? llm.backend : "api",
     transcript: llm.transcript(),
     events,
     ...(llm.servedModel() ? { model: llm.servedModel()! } : {}),
     usage: llm.usage(),
     agentUsage: { "test-agent": llm.usage("test-agent"), builder: llm.usage("builder") },
     stop_reason: llm.lastStopReason(),
-    llmCalls: llm.calls.length,
+    llmCalls: llm.modelCalls(),
     calls: llm.calls,
     toolCalls: events.filter((e) => e.type === "tool").length,
     wallSeconds: (Date.now() - t0) / 1000,
