@@ -8,7 +8,8 @@ import {
   type VerificationSummary,
 } from "@specloop/core";
 import { Sandbox, type Executor } from "@specloop/sandbox";
-import { feedbackFor, runBuilder, runTestAgent, type FeatureContext } from "./agents.js";
+import { feedbackFor, runBuilder, runTestAgent, type FeatureContext, type FeatureDoc } from "./agents.js";
+import { ProjectLayout, type Baseline, type ProjectRun, type SuiteFailure } from "./project.js";
 import { checkPassed } from "./tools.js";
 import type { LLM } from "./llm.js";
 import { apiLoop, Budget, type AgentLoop, type AgentResult, type AgentStop, type Backend, type PlanUsageInfo, type RetryInfo } from "./loop.js";
@@ -40,7 +41,21 @@ export type RunEvent = { at: number } & (
   | { type: "tests-missing"; clauses: string[] }
   | { type: "vacuous-tests"; clauses: string[] }
   | { type: "tests-broken"; clauses: string[] }
-  | { type: "verify"; iteration: number; summary: VerificationSummary }
+  /**
+   * A run on existing code (`code: "project"`): the project's files at the base commit, then its
+   * dependencies. The server sends these before the agents start.
+   */
+  | { type: "prepare"; step: "snapshot" | "dependencies"; seconds: number; commit?: string; files?: number; cached?: boolean }
+  /**
+   * A run on existing code: the project's own suite at the base commit. Tests that fail there
+   * (`failing`, at most 50 names) don't count as regressions later.
+   */
+  | { type: "baseline"; passed: number; failed: number; failing: string[]; typecheck?: boolean; seconds: number }
+  /**
+   * `regressions` and `typecheck` are set in a run on existing code: the project's tests that
+   * passed at the base commit and fail now, and whether it still typechecks.
+   */
+  | { type: "verify"; iteration: number; summary: VerificationSummary; regressions?: SuiteFailure[]; typecheck?: boolean }
   | { type: "run-end"; status: RunStatus; iterations: number; tokens: { input: number; output: number } }
 );
 
@@ -78,6 +93,12 @@ export interface RunResult {
   /** Folder with the final source code. Removed unless keepWorkspaces is set. */
   buildDir?: string;
   testsDir?: string;
+  /** A run on existing code: the project's tests that passed at the base commit and failed at the last verify. */
+  regressions?: SuiteFailure[];
+  /** A run on existing code: the builder's final change against the base commit. */
+  changes?: { files: Record<string, string>; deleted: string[] };
+  /** A run on existing code: the feature's acceptance tests, by path in the project. */
+  acceptanceTests?: Record<string, string>;
 }
 
 /** Default budgets for a run. The eval set's published pass rates were measured with these. */
@@ -106,6 +127,14 @@ export interface RunConfig {
   constitution?: string;
   /** The project's language and test runner. Default: TypeScript with vitest. */
   toolchain?: Toolchain;
+  /**
+   * Build on the project's existing code instead of an empty src/ (projects phase 3). Both agents
+   * start from the project's files at a commit, and verify also runs its own test suite.
+   * TypeScript with vitest only: `toolchain` is ignored.
+   */
+  project?: ProjectRun;
+  /** Spec Kit's contracts and data model, for both agents after the plan. */
+  docs?: FeatureDoc[];
   /** Which clause kinds the hidden tests must cover. Default: acceptance scenarios. */
   targetKinds?: ClauseKind[];
   /** Build → verify rounds before the run fails. Default RUN_DEFAULTS.maxIterations. */
@@ -175,7 +204,8 @@ export async function runFeature(opts: RunOptions): Promise<RunResult> {
   const emit = (e: Omit<RunEvent, "at"> & Record<string, unknown>) =>
     opts.onEvent?.({ at: Date.now(), ...e } as RunEvent);
   const budget = new Budget(opts.maxTokens ?? RUN_DEFAULTS.maxTokens);
-  const toolchain = opts.toolchain ?? typescriptVitest;
+  const project = opts.project ? new ProjectLayout(opts.project) : undefined;
+  const toolchain = project?.toolchain ?? opts.toolchain ?? typescriptVitest;
   const maxIterations = opts.maxIterations ?? RUN_DEFAULTS.maxIterations;
   const kinds = opts.targetKinds ?? ["acceptance"];
   const tokens = () => ({ input: budget.input, output: budget.output });
@@ -197,6 +227,8 @@ export async function runFeature(opts: RunOptions): Promise<RunResult> {
     targets,
     toolchain,
     ...(opts.constitution ? { constitution: opts.constitution } : {}),
+    ...(opts.docs?.length ? { docs: opts.docs } : {}),
+    ...(project ? { project } : {}),
   };
   emit({
     type: "run-start",
@@ -207,10 +239,35 @@ export async function runFeature(opts: RunOptions): Promise<RunResult> {
     limits: { iterations: maxIterations, tokens: budget.maxTokens },
   });
 
-  const testSb = await Sandbox.create(opts.executor, "specloop-tests-");
-  const buildSb = await Sandbox.create(opts.executor, "specloop-build-");
-  await seed(testSb, toolchain);
-  await seed(buildSb, toolchain);
+  // A run on existing code: the project's suite at the base commit, before any model call.
+  let baseline: Baseline | undefined;
+  if (project) {
+    try {
+      baseline = await project.baseline(opts.executor);
+    } catch (e) {
+      const issues: Issue[] = [{ level: "error", code: "project-suite", message: (e as Error).message }];
+      emit({ type: "blocked", issues });
+      emit({ type: "run-end", status: "blocked", iterations: 0, tokens: tokens() });
+      return { status: "blocked", iterations: 0, vacuous: [], issues, tokens: tokens() };
+    }
+    emit({
+      type: "baseline",
+      passed: baseline.passed.size,
+      failed: baseline.failing.length,
+      failing: baseline.failing.slice(0, 50),
+      ...(baseline.typecheck !== undefined ? { typecheck: baseline.typecheck } : {}),
+      seconds: baseline.seconds,
+    });
+  }
+
+  const testSb = project ? await project.sandbox(opts.executor, "specloop-tests-", false) : await Sandbox.create(opts.executor, "specloop-tests-");
+  const buildSb = project ? await project.sandbox(opts.executor, "specloop-build-", true) : await Sandbox.create(opts.executor, "specloop-build-");
+  if (!project) {
+    await seed(testSb, toolchain);
+    await seed(buildSb, toolchain);
+  }
+  /** A run on existing code: every path the builder wrote or deleted. */
+  const touched = new Set<string>();
 
   const events = (agent: AgentName) => ({
     onTool: (name: string, input: Record<string, unknown>, ok: boolean, output: string, refused: boolean) =>
@@ -245,7 +302,13 @@ export async function runFeature(opts: RunOptions): Promise<RunResult> {
   const snapshot = async (stage: FileStage, iteration: number, sb: Sandbox) => {
     if (!opts.onFiles) return;
     const files: Record<string, string> = {};
-    for (const p of await sb.workspace.list(stage)) {
+    // On existing code, only what this run changed: the builder's files, the feature's tests.
+    const paths = !project
+      ? await sb.workspace.list(stage)
+      : stage === "tests"
+        ? await sb.workspace.list(project.featureTestsDir).catch(() => [])
+        : Object.keys((await project.changes(sb.workspace, touched)).files);
+    for (const p of paths) {
       const content = await sb.workspace.read(p);
       if (content.length <= MAX_SNAPSHOT_FILE) files[p] = content;
     }
@@ -255,6 +318,11 @@ export async function runFeature(opts: RunOptions): Promise<RunResult> {
 
   const resets = (r: { resetsAt?: number }) => (r.resetsAt ? { resetsAt: r.resetsAt } : {});
   const finish = async (status: RunStatus, iterations: number, extra: Partial<RunResult> = {}): Promise<RunResult> => {
+    if (project) {
+      // Read the result before the workspaces go.
+      extra = { ...extra, acceptanceTests: await project.acceptanceTests(testSb.workspace) };
+      if (touched.size) extra.changes = await project.changes(buildSb.workspace, touched);
+    }
     emit({ type: "run-end", status, iterations, tokens: tokens() });
     if (!opts.keepWorkspaces) {
       await Promise.all([testSb.dispose(), buildSb.dispose()]);
@@ -289,7 +357,9 @@ export async function runFeature(opts: RunOptions): Promise<RunResult> {
     // 2. Red check: run the tests with no src/. Every test should fail because the code is missing.
     //    A test that passes proves nothing (vacuous). A file that fails for another reason
     //    (syntax error, bad import) is the test agent's bug, so it goes back to the test agent.
-    let red = await verify(opts.executor, toolchain, undefined, testSb, targets);
+    const redCheck = () =>
+      project ? project.redCheck(opts.executor, testSb.workspace, targets) : verify(opts.executor, toolchain, undefined, testSb, targets);
+    let red = await redCheck();
     for (let attempt = 1; ; attempt++) {
       const broken = brokenTests(red, toolchain.missingSource);
       if (broken.length === 0) break;
@@ -305,7 +375,7 @@ export async function runFeature(opts: RunOptions): Promise<RunResult> {
       await snapshot("tests", attempt + 1, testSb);
       if (fix.stop === "budget") return finish("budget-exceeded", 0);
       if (fix.stop === "rate-limited") return finish("rate-limited", 0, resets(fix));
-      red = await verify(opts.executor, toolchain, undefined, testSb, targets);
+      red = await redCheck();
     }
     vacuous = red.results.filter((r) => r.status === "passed").map((r) => r.id);
     if (vacuous.length) emit({ type: "vacuous-tests", clauses: vacuous });
@@ -313,6 +383,7 @@ export async function runFeature(opts: RunOptions): Promise<RunResult> {
     // 3. Build → verify → feedback.
     let feedback: string | undefined;
     let verification: VerificationSummary | undefined;
+    let regressions: SuiteFailure[] | undefined;
     for (let i = 1; i <= maxIterations; i++) {
       if (aborted()) return finish("stopped", iteration, { vacuous });
       iteration = i;
@@ -324,6 +395,7 @@ export async function runFeature(opts: RunOptions): Promise<RunResult> {
         ctx,
         iteration: i,
         ...(feedback ? { feedback } : {}),
+        ...(project ? { touched } : {}),
         events: events("builder"),
         ...signal,
       });
@@ -334,6 +406,17 @@ export async function runFeature(opts: RunOptions): Promise<RunResult> {
       // The build may be half done, so it isn't verified. The last verify's results are kept.
       if (b.stop === "rate-limited") return finish("rate-limited", i, { ...(verification ? { verification } : {}), vacuous, ...resets(b) });
 
+      if (project) {
+        const v = await project.verify(opts.executor, { build: buildSb.workspace, touched, tests: testSb.workspace, targets, baseline: baseline! });
+        verification = v.summary;
+        regressions = v.regressions;
+        const typecheck = baseline!.typecheck ? v.typecheckErrors === undefined : undefined;
+        emit({ type: "verify", iteration: i, summary: verification, regressions, ...(typecheck !== undefined ? { typecheck } : {}) });
+        if (verification.allPassed && !regressions.length && typecheck !== false) return finish("passed", i, { verification, vacuous, regressions });
+        if (budget.exceeded) return finish("budget-exceeded", i, { verification, vacuous, regressions });
+        feedback = project.feedback(feedbackFor(verification.results.filter((r) => r.status !== "passed"), targets), v);
+        continue;
+      }
       verification = await verify(opts.executor, toolchain, buildSb, testSb, targets);
       emit({ type: "verify", iteration: i, summary: verification });
       if (verification.allPassed) return finish("passed", i, { verification, vacuous });
@@ -344,7 +427,7 @@ export async function runFeature(opts: RunOptions): Promise<RunResult> {
         targets,
       );
     }
-    return finish("failed", maxIterations, { ...(verification ? { verification } : {}), vacuous });
+    return finish("failed", maxIterations, { ...(verification ? { verification } : {}), vacuous, ...(regressions ? { regressions } : {}) });
   } catch (e) {
     if (aborted()) return finish("stopped", iteration, { vacuous });
     if (!opts.keepWorkspaces) await Promise.all([testSb.dispose(), buildSb.dispose()]);

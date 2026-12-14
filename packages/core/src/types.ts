@@ -94,7 +94,13 @@ export interface Issue {
     | "unfilled-placeholder"
     | "unparsed-scenario"
     | "unknown-story"
-    | "unknown-dependency";
+    | "unknown-dependency"
+    /** The project's test suite couldn't run at the base commit (a run on existing code). */
+    | "project-suite"
+    /** plan.md still has Spec Kit template text. */
+    | "plan-template-text"
+    /** Neither plan.md nor contracts/ defines the public interface. */
+    | "no-public-interface";
   message: string;
   ref?: string;
   source?: SourceRef;
