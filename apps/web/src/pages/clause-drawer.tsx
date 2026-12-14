@@ -122,7 +122,7 @@ export function ClauseDrawer({
               </ol>
             ) : (
               <p className="dim" style={{ margin: "8px 0 0", fontSize: 13 }}>
-                {row?.vacuous ? "Passes with no code (vacuous). " : ""}No build has been verified yet.
+                {row?.vacuous ? "Its test passed before any code existed, so it doesn't check anything. " : ""}No build has been verified yet.
               </p>
             )}
           </section>

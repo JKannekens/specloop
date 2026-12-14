@@ -398,7 +398,7 @@ export function ReplayView({
         <Stat label="Clauses" value={total ? `${passed ?? 0} / ${total}` : "–"} color={meta.state === "passed" ? "var(--green)" : total ? "var(--orange)" : undefined} />
         <Stat label="Duration" value={clock(duration, true)} />
         <Stat label="Tokens" value={num(tokenSum(meta.result?.tokens ?? full.tokens))} />
-        <Stat label="Vacuous tests" value={vacuous} color={vacuous ? "var(--yellow)" : undefined} />
+        <Stat label="Tests passing without code" value={vacuous} color={vacuous ? "var(--yellow)" : undefined} />
         <Stat label="Refused calls" value={full.refused.length} color={full.refused.length ? "var(--orange)" : undefined} />
       </section>
 

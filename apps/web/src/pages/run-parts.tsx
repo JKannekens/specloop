@@ -51,7 +51,7 @@ export function pipelineSteps(v: RunView, ended: boolean): Step[] {
   steps.push(
     red.state === "done"
       ? red.vacuous.length
-        ? { label: "Red check", text: `! ${plural(red.vacuous.length, "vacuous test")}`, tone: "warn" }
+        ? { label: "Red check", text: `! ${plural(red.vacuous.length, "test")} ${red.vacuous.length === 1 ? "passes" : "pass"} without code`, tone: "warn" }
         : { label: "Red check", text: "✓ all fail with no code", tone: "ok" }
       : red.state === "broken"
         ? { label: "Red check", text: `✗ ${plural(red.clauses.length, "test")} won't load`, tone: "bad" }
@@ -107,7 +107,7 @@ function resultCell(r: ClauseRow, iteration: number, pending: boolean): ReactNod
 export function testCell(r: ClauseRow): ReactNode {
   if (r.missing) return <span className="chip orange">missing</span>;
   if (r.broken) return <span className="chip orange">won't load</span>;
-  if (r.vacuous) return <span className="chip yellow">vacuous</span>;
+  if (r.vacuous) return <span className="chip yellow" title="This test passed before any code existed, so it doesn't check anything">passes without code</span>;
   const n = r.latest?.tests.length;
   return <span className="mono muted" style={{ fontSize: 12 }}>{n === undefined ? "hidden" : plural(n, "test")}</span>;
 }
@@ -240,7 +240,9 @@ export function Outcome({ meta, view }: { meta: RunMeta; view: RunView }) {
     case "passed":
       headline = `All ${total} clauses pass after ${plural(builds, "build")}`;
       body = vacuous.length
-        ? `${plural(vacuous.length, "vacuous test")} flagged: ${vacuous.join(", ")} ${vacuous.length === 1 ? "passes" : "pass"} with no code. Worth tightening before you trust it.`
+        ? vacuous.length === 1
+          ? `The test for ${vacuous[0]} passed before any code existed, so it doesn't check anything. Worth tightening before you trust that clause.`
+          : `The tests for ${vacuous.join(", ")} passed before any code existed, so they don't check anything. Worth tightening before you trust those clauses.`
         : "Every hidden test failed before any code existed, so each pass means something.";
       actions = codeLink;
       break;

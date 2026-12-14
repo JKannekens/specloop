@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { api, type FeatureSummary, isFinal, type RunMeta } from "../api.js";
 import { Layout } from "../components/layout.js";
 import { Bar, ErrorCard, Loading, Logo, Stat, StateChip } from "../components/ui.js";
-import { clock, modelName, num, shortId, tokenSum } from "../format.js";
+import { clock, modelName, num, plural, shortId, tokenSum } from "../format.js";
 import { useLoad, useNow } from "../hooks.js";
 import { Link, navigate } from "../router.js";
 import { deriveRun, latestVerify, type RunView } from "../run-model.js";
@@ -156,9 +156,13 @@ function RunRow({ run: r, title, view, now }: { run: RunMeta; title: string | un
       <>
         <div className="mono" style={{ fontSize: 12, color: "var(--text-2)" }}>
           {passed ?? "–"} / {total}
-          {vacuous > 0 && <span className="tone-warn"> · {vacuous} vacuous</span>}
         </div>
         <Bar value={(passed ?? 0) / total} {...(color ? { color } : {})} />
+        {vacuous > 0 && (
+          <div className="tone-warn" style={{ fontSize: 12, marginTop: 6 }} title="Tests that passed before any code existed, so they don't check anything">
+            {plural(vacuous, "test")} {vacuous === 1 ? "passes" : "pass"} without code
+          </div>
+        )}
       </>
     );
   }

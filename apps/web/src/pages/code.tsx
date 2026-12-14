@@ -154,7 +154,7 @@ function FileLink({ path, current, vacuous }: { path: string; current: boolean; 
     <button type="button" className="f" aria-current={current} onClick={() => setQuery("file", path)}>
       <span>{path.replace(/^(src|tests)\//, "")}</span>
       {vacuous && (
-        <span className="tone-warn" title="Passes with no code">
+        <span className="tone-warn" title="Passes without code: this test passed before any code existed">
           !
         </span>
       )}

@@ -40,8 +40,9 @@ spec.md ──▶ validate ──▶ test agent ──▶ red check ──▶ bu
 2. **Test agent** (Claude Opus) writes one file per acceptance clause, `tests/US1-AS2.test.ts`,
    from the spec and the plan's public interface only.
 3. **Red check.** The tests run with no source code. Every test should fail because the code is
-   missing. A test that passes anyway is flagged as **vacuous**. A file that fails for another
-   reason (syntax error, bad import) goes **back to the test agent**, not the builder.
+   missing. A test that passes anyway is flagged as **passes without code**: it can't be checking
+   anything. A file that fails for another reason (syntax error, bad import) goes **back to the
+   test agent**, not the builder.
 4. **Builder** (Claude Opus) writes `src/`. It can typecheck and run its own tests through a
    fixed set of named checks, never arbitrary shell.
 5. **Verify.** Source and hidden tests are copied into a fresh sandbox, vitest runs with the JSON
