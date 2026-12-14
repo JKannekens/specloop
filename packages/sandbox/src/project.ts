@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { cp, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
@@ -59,20 +59,24 @@ export async function snapshotCommit(root: string, commit: string, dest: string,
   // Run from the top: in a subfolder, git archive would also limit the archive to that subfolder.
   const top = await gitOk(root, ["rev-parse", "--show-toplevel"]);
   await mkdir(dest, { recursive: true });
-  const r = await new Promise<Output>((resolve) => {
-    const archive = spawn("git", ["archive", "--format=tar", `${commit}:${prefix}`], { cwd: top, stdio: ["ignore", "pipe", "pipe"] });
-    const tar = spawn("tar", ["-x", "-f", "-", "-C", dest], { stdio: ["pipe", "ignore", "pipe"] });
-    let stderr = "";
-    archive.stderr.on("data", (b: Buffer) => (stderr += b.toString("utf8")));
-    tar.stderr.on("data", (b: Buffer) => (stderr += b.toString("utf8")));
-    archive.stdout.pipe(tar.stdin);
-    let archiveCode: number | null = null;
-    archive.on("close", (code) => (archiveCode = code));
-    archive.on("error", (e) => (stderr += e.message));
-    tar.on("error", (e) => resolve({ code: null, stdout: "", stderr: stderr + e.message }));
-    tar.on("close", (code) => resolve({ code: archiveCode === 0 ? code : (archiveCode ?? 1), stdout: "", stderr }));
-  });
-  if (r.code !== 0) throw new Error(`Couldn't read the project at ${commit.slice(0, 12)}: ${r.stderr.trim().slice(0, 500)}`);
+  const archive = spawn("git", ["archive", "--format=tar", `${commit}:${prefix}`], { cwd: top, stdio: ["ignore", "pipe", "pipe"] });
+  const tar = spawn("tar", ["-x", "-f", "-", "-C", dest], { stdio: ["pipe", "ignore", "pipe"] });
+  let stderr = "";
+  archive.stderr.on("data", (b: Buffer) => (stderr += b.toString("utf8")));
+  tar.stderr.on("data", (b: Buffer) => (stderr += b.toString("utf8")));
+  tar.stdin.on("error", (e) => (stderr += e.message));
+  archive.stdout.pipe(tar.stdin);
+  // Wait for both: either one can exit first.
+  const exited = (child: ChildProcess) =>
+    new Promise<number | null>((resolve) => {
+      child.on("error", (e) => {
+        stderr += e.message;
+        resolve(null);
+      });
+      child.on("close", resolve);
+    });
+  const [archiveCode, tarCode] = await Promise.all([exited(archive), exited(tar)]);
+  if (archiveCode !== 0 || tarCode !== 0) throw new Error(`Couldn't read the project at ${commit.slice(0, 12)}: ${stderr.trim().slice(0, 500)}`);
 
   const excluded = [...ALWAYS_EXCLUDED, ...exclude];
   const kept: string[] = [];
