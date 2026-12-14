@@ -145,10 +145,40 @@ The after run spent $10.58 in all, including $0.87 on the three `15-semver` runs
 credit. Rerunning the same command resumes just those three. From now on the eval set runs with
 the constitution; `SPECLOOP_EVAL_CONSTITUTION=off` withholds it.
 
+## Claude Code backend
+
+Measured on 2026-12-14 for [phase 2 of the Claude Code backend](../docs/design/claude-code-backend.md#phase-2):
+one run of `01-slugify` with `--backend claude-code` (variant `v2`). Both agents ran in Claude Code
+2.1.332 on a Claude Pro subscription, with the same model, effort (`high`) and constitution as `v1`.
+It is a check that the path works end to end, not a measurement: one easy case, one run.
+
+| | `v1`: API (3 runs) | `v2`: Claude Code (1 run) |
+|---|---|---|
+| Hidden reference tests all pass | 3/3 | 1/1 |
+| specloop reports PASSED | 3/3 | 1/1 |
+| Tests valid, mutants caught, rules II and III | 100% | 100% |
+| Builder iterations | 1 | 1 |
+| Model responses | 4–6 | 7 |
+| Tool calls | 10–11 | 10 |
+| Time | 33–37 s | 46 s |
+| Tokens (in + cache + out) | 13–21k | 30k |
+| Output tokens | 2.6–3.0k | 3.6k |
+| Cost at API list prices | $0.09–$0.10 | $0.15 |
+
+- **It works.** The code passed every hidden reference test, and every check on the agents' work
+  scored as on the API.
+- **It used more tokens.** Almost all of the input was cached: 17.6k tokens read from the cache
+  and 9.2k written to it, against 14 uncached. Claude Code writes 1-hour cache entries, which list
+  at 2× the input price rather than 1.25×, so this run would have cost about $0.15 on the API.
+  The summary script prices them as 5-minute writes and shows $0.12; Claude Code's own figure is
+  $0.149. On the subscription none of it is billed: it comes out of the plan's 5-hour window.
+- **The plan's limit was never near.** Claude Code reported `allowed` on every response.
+
 ## Raw data
 
 Per-run rows, transcripts, generated code, test-agent tests and grading details are in
-`.claude/hillclimb/specloop/baseline/`, and for the runs with the constitution in `v1/`
+`.claude/hillclimb/specloop/baseline/`, for the runs with the constitution in `v1/`, and for the
+Claude Code run in `v2/`
 (`results.jsonl`, `traces/`, `out/`). Only `results.jsonl` and `errors.jsonl` are committed.
 `report.html` is a per-case table linking each transcript, built with the claude-api skill's
 report builder.

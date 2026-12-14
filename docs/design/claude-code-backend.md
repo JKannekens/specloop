@@ -4,7 +4,8 @@ Status: phases 1 and 2 are built. On a real Pro subscription, `01-slugify` passe
 clauses in one build, in 41 seconds ([Smoke run 2](#smoke-run-2)). The first smoke run had stopped
 at the start check, before the agent did anything, because `--safe-mode` dropped specloop's tool
 server ([Smoke run 1](#smoke-run-1)). [Phase 2](#phase-2) added the queue pause and the eval
-option; no claude-code eval has run yet. The server README documents
+option. The first claude-code eval, one run of `01-slugify`, passed every hidden reference test
+([results](../../evals/RESULTS.md#claude-code-backend)). The server README documents
 [the backend as built](../../apps/server/README.md#claude-code-backend).
 
 ## Why
@@ -708,5 +709,8 @@ Built, and tested for free:
   reviews the change and passes `--approve-harness` once. (`pnpm-lock.yaml`, changed in phase 1,
   had already tripped it.)
 
-Not done: a claude-code eval run. It needs the harness approval and the user's go-ahead, and it
-uses plan usage.
+The user approved the harness change, and the first claude-code eval ran on 2026-12-14: one run of
+`01-slugify` as variant `v2`. It passed every hidden reference test, and every check on the
+agents' work scored as on the API, in 46 seconds and 30k tokens, against 33–37 seconds and
+13–21k tokens on the API (`v1`). The extra tokens are almost all cache reads and writes. The
+numbers are in [the eval results](../../evals/RESULTS.md#claude-code-backend).
