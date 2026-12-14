@@ -64,9 +64,12 @@ While a run goes:
   plugin, skill or MCP server stops the run.
 - Your settings files, hooks, CLAUDE.md files and memory stay out of the agents' sessions.
 - The project's token budget counts every model call, as on the API backend.
-- The subscription's 5-hour and weekly limits are shared with your other Claude use. At the limit
-  the run ends as `rate-limited`, with the reset time in its events. It doesn't wait for the reset
-  or spend credits.
+- The subscription's 5-hour and weekly limits are shared with your other Claude use. At the limit,
+  or as soon as Claude Code says usage credits would pay for the run, the run ends as
+  `rate-limited`, with the reset time in its events. It doesn't wait for the reset or spend
+  credits.
+- On a Pro plan, one run of the easy `01-slugify` eval case used about one percentage point of the
+  5-hour window.
 
 ## Projects
 

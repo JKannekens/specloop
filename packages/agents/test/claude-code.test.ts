@@ -235,6 +235,16 @@ describe("ClaudeCodeLoop", () => {
     await ws.dispose();
   });
 
+  it("stops rather than go on with usage credits past the limit", async () => {
+    const ws = await builderWorkspace();
+    // The shape Claude Code 2.1.332 writes, as in the second smoke run, but with credits on.
+    const info = { status: "allowed", resetsAt: 1_900_000_000, rateLimitType: "five_hour", utilization: 1, overageStatus: "allowed", isUsingOverage: true };
+    const { loop } = await fake({ steps: [{ raw: { type: "rate_limit_event", rate_limit_info: info } }, { hang: true }] });
+    const result = await loop.run({ system: "s", prompt: "p", tools: builderTools(ws), budget: new Budget(1e6) });
+    expect(result).toMatchObject({ stop: "rate-limited", resetsAt: 1_900_000_000_000 });
+    await ws.dispose();
+  });
+
   it("counts a model response once when Claude Code writes it as several lines", async () => {
     const ws = await builderWorkspace();
     const usage = { input_tokens: 10, cache_read_input_tokens: 1000, cache_creation_input_tokens: 90, output_tokens: 40 };
