@@ -123,6 +123,12 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     }
   });
 
+  /** Whether queued claude-code runs are waiting for the Claude plan's limit to reset. */
+  app.get("/queue", async () => runs.queueStatus());
+
+  /** Start the waiting claude-code runs now, without waiting for the reset. */
+  app.post("/queue/resume", async () => runs.resume());
+
   app.get("/runs", async (req, reply) => {
     const q = RunsQuery.safeParse(req.query);
     if (!q.success) return reply.code(400).send({ error: "Invalid ?project" });
@@ -209,7 +215,10 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       meta.id,
       (e) => (replaying ? live.push(e) : send(e)),
       (m) => {
-        if (!replaying && FINAL_STATES.has(m.state)) end(m);
+        if (replaying || closed) return;
+        if (FINAL_STATES.has(m.state)) end(m);
+        // A queued run that starts or stops waiting for the plan's limit, for example.
+        else res.write(`event: meta\ndata: ${JSON.stringify(m)}\n\n`);
       },
     );
     const heartbeat = setInterval(() => !closed && res.write(": keep-alive\n\n"), heartbeatMs);

@@ -9,6 +9,7 @@ import { testFileFor } from "../src/pages/clause-drawer.js";
 import { LiveView, ReplayView } from "../src/pages/run.js";
 import { Outcome, pipelineSteps } from "../src/pages/run-parts.js";
 import { RunsView } from "../src/pages/runs.js";
+import { timeOfDay } from "../src/format.js";
 import { deriveRun, isStep } from "../src/run-model.js";
 import { demoEvents } from "./demo-run.js";
 
@@ -68,6 +69,15 @@ describe("live view", () => {
     expect(html).toContain("Reconnecting");
     expect(html).toContain("picks up after event 5");
   });
+
+  it("says when a queued run waits for the Claude plan's limit, and offers to start it now", () => {
+    const until = Date.UTC(2026, 11, 14, 14, 41);
+    const queued = meta({ state: "queued", backend: "claude-code", waitingUntil: until, startedAt: undefined, endedAt: undefined, result: undefined });
+    const html = text(renderToStaticMarkup(<LiveView meta={queued} events={[]} clauses={clauses} title="Slugify" connection="live" />));
+    expect(html).toContain(`Queued · waits for the Claude plan's limit, until ${timeOfDay(until)}`);
+    expect(html).toContain(`This one starts at ${timeOfDay(until)}`);
+    expect(html).toContain("Start now");
+  });
 });
 
 describe("replay view", () => {
@@ -101,6 +111,10 @@ describe("outcomes", () => {
     expect(outcome({ state: "interrupted" })).toContain("The server stopped during this run");
     expect(outcome({ state: "crashed", error: "Error: spawn docker ENOENT" })).toContain("Error: spawn docker ENOENT");
     expect(outcome({ state: "agent-stopped" })).toContain("stopped with a refusal");
+    const resetsAt = Date.UTC(2026, 11, 14, 14, 40);
+    const limited = outcome({ state: "rate-limited", backend: "claude-code", resetsAt });
+    expect(limited).toContain(`The limit resets at ${timeOfDay(resetsAt)}`);
+    expect(limited).toContain("Queued claude-code runs wait until then");
     const blocked = deriveRun([
       { seq: 1, at: 1, type: "blocked", issues: [{ level: "error", code: "needs-clarification", message: "expiry period not specified", ref: "FR-003" }] },
     ]);
@@ -121,13 +135,20 @@ describe("outcomes", () => {
 describe("runs list", () => {
   it("summarizes runs and fills in the running one from its events", () => {
     const running = meta({ id: "run-b", state: "running", endedAt: undefined, result: undefined });
-    const runs = [running, meta({ id: "run-c", state: "queued", startedAt: undefined, endedAt: undefined, result: undefined }), meta({ id: "run-a" })];
+    const until = Date.UTC(2026, 11, 14, 14, 41);
+    const runs = [
+      running,
+      meta({ id: "run-c", state: "queued", startedAt: undefined, endedAt: undefined, result: undefined }),
+      meta({ id: "run-d", state: "queued", backend: "claude-code", waitingUntil: until, startedAt: undefined, endedAt: undefined, result: undefined }),
+      meta({ id: "run-a" }),
+    ];
     const live = { id: "run-b", view: deriveRun(upTo((e) => e.type === "verify")) };
     const html = text(renderToStaticMarkup(<RunsView runs={runs} features={[{ id: "002-slugify", title: "Slugify", stories: 1, clauses: 7, tasks: 2, blocked: false }]} live={live} />));
-    expect(html).toContain("Running 1 1 queued behind it");
+    expect(html).toContain("Running 1 2 queued behind it");
     expect(html).toContain("Passed 1 of 1 finished run");
-    expect(html).toContain("All 3");
-    expect(html).toContain("Active 2");
+    expect(html).toContain("All 4");
+    expect(html).toContain("Active 3");
+    expect(html).toContain(`waits for the plan's limit, until ${timeOfDay(until)}`);
     expect(html).toContain("2 / 3"); // the running run, from its events
     expect(text(html)).toContain("3 / 3 1 test passes without code");
     expect(html).toContain("waiting");

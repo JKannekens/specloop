@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { api, type FeatureSummary, isFinal, type RunMeta } from "../api.js";
 import { Layout } from "../components/layout.js";
 import { Bar, ErrorCard, Loading, Logo, Stat, StateChip } from "../components/ui.js";
-import { clock, modelName, num, plural, shortId, tokenSum } from "../format.js";
+import { clock, modelName, num, plural, shortId, timeOfDay, tokenSum } from "../format.js";
 import { useLoad, useNow } from "../hooks.js";
 import { Link, navigate } from "../router.js";
 import { deriveRun, latestVerify, type RunView } from "../run-model.js";
@@ -148,7 +148,8 @@ function RunRow({ run: r, title, view, now }: { run: RunMeta; title: string | un
   const vacuous = r.result?.vacuous.length ?? 0;
 
   let clauses = dash;
-  if (r.state === "queued") clauses = <span className="dim">waiting</span>;
+  if (r.state === "queued" && r.waitingUntil) clauses = <span className="dim">waits for the plan's limit, until {timeOfDay(r.waitingUntil)}</span>;
+  else if (r.state === "queued") clauses = <span className="dim">waiting</span>;
   else if (r.state === "blocked") clauses = <span className="tone-bad" style={{ fontSize: 12 }}>spec not ready</span>;
   else if (total) {
     const color = r.state === "passed" ? "var(--green)" : isFinal(r.state) ? "var(--orange)" : undefined;
