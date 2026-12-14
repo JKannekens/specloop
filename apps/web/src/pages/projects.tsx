@@ -139,6 +139,8 @@ export function SettingsList({ p, compact }: { p: ProjectDetail; compact?: boole
       {row("Max builds", "maxIterations", num(s.maxIterations))}
       {row("Token budget", "tokenBudget", num(s.tokenBudget))}
       {row("Toolchain", "toolchain", s.toolchain)}
+      {s.code && row("Builds on", "code", s.code === "project" ? "the project's code at HEAD" : "an empty src/")}
+      {s.code === "project" && s.acceptanceDir && row("Acceptance tests", "acceptanceDir", `${s.acceptanceDir}/<feature>/`)}
       {!compact && (
         <>
           <div className="kv"><span>Specs folder</span><span className="mono">{p.specsDir}</span></div>

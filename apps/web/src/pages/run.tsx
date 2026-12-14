@@ -155,6 +155,15 @@ export function LiveView({
               <dd>{view.sandbox}</dd>
             </div>
           )}
+          {meta.code === "project" && meta.baseCommit && (
+            <div>
+              <dt>builds on</dt>
+              <dd title={meta.dirty ? "The project had uncommitted changes when the run started. They aren't part of the run." : meta.baseCommit}>
+                <span className="mono">{meta.baseCommit.slice(0, 7)}</span>
+                {meta.dirty ? " · uncommitted changes left out" : ""}
+              </dd>
+            </div>
+          )}
         </dl>
         <div className="btns">
           <button type="button" className="btn" onClick={stop} disabled={stopping}>
@@ -236,12 +245,15 @@ function AgentsPanel({ view }: { view: RunView }) {
   const t = view.tests.at(-1);
   const b = view.builds.at(-1);
   const testTurns = view.tests.reduce((n, r) => n + (r.turns ?? 0), 0);
-  const testText = !t ? "Waiting · writes tests/ only" : t.state === "working" ? "Working · writes tests/ only" : `Done · ${plural(testTurns, "turn")} · writes tests/ only`;
+  // On existing code the test agent writes only the feature's acceptance tests, and the builder changes the project.
+  const writesTests = view.project ? "writes acceptance tests only" : "writes tests/ only";
+  const writesCode = view.project ? "changes the project, not its tests" : "writes src/ only";
+  const testText = !t ? `Waiting · ${writesTests}` : t.state === "working" ? `Working · ${writesTests}` : `Done · ${plural(testTurns, "turn")} · ${writesTests}`;
   const buildText = !b
-    ? "Waits for the hidden tests · writes src/ only"
+    ? `Waits for the hidden tests · ${writesCode}`
     : b.state === "working"
-      ? `Attempt ${b.iteration} · working · writes src/ only`
-      : `Attempt ${b.iteration} done · ${plural(b.turns ?? 0, "turn")} · writes src/ only`;
+      ? `Attempt ${b.iteration} · working · ${writesCode}`
+      : `Attempt ${b.iteration} done · ${plural(b.turns ?? 0, "turn")} · ${writesCode}`;
   return (
     <section className="panel pad">
       <h2 className="panel-title" style={{ marginBottom: 14 }}>
@@ -289,6 +301,17 @@ function FeedbackPanel({ view }: { view: RunView }) {
               {r.failures.length > 0 && `\n${r.failures.join("\n")}`}
             </div>
           ))}
+          {(fb.regressions ?? []).map((r) => (
+            <div key={r.name}>
+              <span className="tone-bad">regression · {r.name}</span>
+              {`\n${r.message}`}
+            </div>
+          ))}
+          {fb.typecheck === false && (
+            <div>
+              <span className="tone-bad">the project doesn't typecheck</span>
+            </div>
+          )}
         </div>
       ) : (
         <div className="dim" style={{ fontSize: 13 }}>
@@ -306,7 +329,9 @@ function IsolationPanel({ view }: { view: RunView }) {
         Isolation
       </h2>
       <p className="dim" style={{ margin: "0 0 12px", fontSize: 12 }}>
-        The test agent writes only tests/, the builder only src/, and the builder can't read tests/. Tool calls that were refused:
+        {view.project
+          ? "The test agent writes only the feature's acceptance tests. The builder can't read them, and can't change the project's tests, its package and test config, or the specs. Tool calls that were refused:"
+          : "The test agent writes only tests/, the builder only src/, and the builder can't read tests/. Tool calls that were refused:"}
       </p>
       <div className="stack" style={{ fontSize: 13 }}>
         {view.refused.map((r) => (

@@ -14,7 +14,7 @@ import { deriveRun, isStep } from "../src/run-model.js";
 import { demoEvents } from "./demo-run.js";
 
 /** Markup as plain text, so assertions read like what's on screen. */
-const text = (html: string) => html.replace(/<[^>]+>/g, " ").replace(/&#x27;/g, "'").replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/\s+/g, " ");
+const text = (html: string) => html.replace(/<[^>]+>/g, " ").replace(/&#x27;/g, "'").replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&").replace(/\s+/g, " ");
 
 const meta = (over: Partial<RunMeta> = {}): RunMeta => ({
   id: "ce7d702a-965c-489a-9a61-3e690304e92a",
@@ -209,5 +209,90 @@ describe("project settings", () => {
     // A server without `sources` still shows the values.
     const { sources: _s, ...old } = p;
     expect(text(renderToStaticMarkup(<SettingsList p={old} />))).toContain("Effort xhigh");
+  });
+});
+
+describe("runs on a project's existing code", () => {
+  // The events of a project run: built on a commit, a regression in build 1, fixed in build 2.
+  const results = (status: "passed" | "failed") => [{ id: "US1-AS1", status, tests: [], failures: status === "failed" ? ["expected 5 to be 3"] : [] }];
+  const summary = (status: "passed" | "failed") => ({ results: results(status), passed: status === "passed" ? 1 : 0, total: 1, allPassed: status === "passed" });
+  const events: StoredEvent[] = [
+    { seq: 1, at: 1000, type: "prepare", step: "snapshot", commit: "4fcd2701e3b", files: 42, seconds: 0 },
+    { seq: 2, at: 2000, type: "prepare", step: "dependencies", cached: false, seconds: 31 },
+    { seq: 3, at: 2100, type: "run-start", targets: ["US1-AS1"], model: "claude-opus-5-5", sandbox: "docker", limits: { iterations: 4, tokens: 3_000_000 } },
+    { seq: 4, at: 2200, type: "baseline", passed: 12, failed: 1, failing: ["src/db.test.ts > connects"], typecheck: true, seconds: 4 },
+    { seq: 5, at: 2300, type: "agent-start", agent: "test-agent", iteration: 1 },
+    { seq: 6, at: 2400, type: "agent-end", agent: "test-agent", iteration: 1, stop: "finished", turns: 2, summary: "" },
+    { seq: 7, at: 2500, type: "agent-start", agent: "builder", iteration: 1 },
+    { seq: 8, at: 2600, type: "agent-end", agent: "builder", iteration: 1, stop: "finished", turns: 3, summary: "" },
+    {
+      seq: 9,
+      at: 2700,
+      type: "verify",
+      iteration: 1,
+      summary: summary("passed"),
+      regressions: [{ name: "src/math.test.ts > adds", message: "expected -1 to be 5" }],
+      typecheck: true,
+    },
+  ];
+
+  it("shows where the run started, the project's suite there, and regressions", () => {
+    const view = deriveRun(events);
+    expect(view.project).toMatchObject({ commit: "4fcd2701e3b", files: 42, depsCached: false, baseline: { passed: 12, failed: 1 } });
+    const lines = view.timeline.map((t) => t.text);
+    expect(lines).toContain("project at 4fcd270 · 42 files");
+    expect(lines).toContain("dependencies installed in 31 s");
+    expect(lines).toContain("project's tests before the feature · 12 pass, 1 fail");
+    expect(lines).toContain("verify #1 · 1/1 passed · 1 regression");
+    expect(view.timeline.find((t) => t.text.startsWith("verify #1"))?.tone).toBe("bad");
+    expect(view.feedback).toMatchObject({ iteration: 1, regressions: [{ name: "src/math.test.ts > adds" }] });
+    expect(pipelineSteps(view, false).find((s) => s.label === "Build #1")).toMatchObject({ text: "✗ 1 / 1 passed, 1 regression", tone: "bad" });
+  });
+
+  it("offers the patch when the run passed, and explains a run that only broke the project's tests", () => {
+    const project = { code: "project" as const, baseCommit: "4fcd2701e3b", mode: "claude" as const };
+    const passed = text(
+      renderToStaticMarkup(
+        <Outcome meta={meta({ ...project, result: { iterations: 2, passed: 1, total: 1, vacuous: [], tokens: { input: 1, output: 1 }, regressions: 0, changed: 2 } })} view={deriveRun(events)} />,
+      ),
+    );
+    expect(passed).toContain("Every test of the project that passed at 4fcd270 still passes.");
+    expect(passed).toContain("Download patch");
+    expect(passed).toContain("Patch with acceptance tests");
+    const failed = text(
+      renderToStaticMarkup(
+        <Outcome
+          meta={meta({ ...project, state: "failed", result: { iterations: 4, passed: 1, total: 1, vacuous: [], tokens: { input: 1, output: 1 }, regressions: 1, changed: 1 } })}
+          view={deriveRun(events)}
+        />,
+      ),
+    );
+    expect(failed).toContain("Every clause passes, but 1 test of the project that passed at 4fcd270 fails now.");
+  });
+
+  it("says in the run's header which commit it built on", () => {
+    const html = text(
+      renderToStaticMarkup(
+        <LiveView meta={meta({ code: "project", baseCommit: "4fcd2701e3b", dirty: true, state: "running" })} events={events} clauses={clauses} title="Clamp" connection="live" />,
+      ),
+    );
+    expect(html).toContain("builds on 4fcd270 · uncommitted changes left out");
+    expect(html).toContain("regression · src/math.test.ts > adds");
+    expect(html).toContain("Builder Attempt 1 done · 3 turns · changes the project, not its tests");
+    expect(html).not.toContain("writes src/ only");
+  });
+
+  it("lists the project settings for runs on existing code", () => {
+    const p = {
+      id: "shop",
+      name: "Shop",
+      specsDir: "specs",
+      settings: { toolchain: "typescript-vitest", model: "claude-opus-5-5", effort: "high", maxIterations: 4, tokenBudget: 3_000_000, code: "project", acceptanceDir: "tests/acceptance" },
+      constitution: null,
+      features: 1,
+    } satisfies ProjectDetail;
+    const html = text(renderToStaticMarkup(<SettingsList p={p} />));
+    expect(html).toContain("Builds on the project's code at HEAD");
+    expect(html).toContain("Acceptance tests tests/acceptance/<feature>/");
   });
 });

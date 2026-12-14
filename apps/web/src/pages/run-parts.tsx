@@ -1,6 +1,6 @@
 import type { Clause } from "@specloop/core";
 import type { ReactNode } from "react";
-import type { RunMeta } from "../api.js";
+import { patchUrl, type RunMeta } from "../api.js";
 import { clauseSentence, num, plural, shortId, timeOfDay, tokenSum } from "../format.js";
 import { Link, setQuery } from "../router.js";
 import { type ClauseRow, latestVerify, type RunView, type TimelineEntry, type Tone } from "../run-model.js";
@@ -51,8 +51,14 @@ export function pipelineSteps(v: RunView, ended: boolean): Step[] {
   steps.push(
     red.state === "done"
       ? red.vacuous.length
-        ? { label: "Red check", text: `! ${plural(red.vacuous.length, "test")} ${red.vacuous.length === 1 ? "passes" : "pass"} without code`, tone: "warn" }
-        : { label: "Red check", text: "✓ all fail with no code", tone: "ok" }
+        ? {
+            label: "Red check",
+            text: v.project
+              ? `! ${plural(red.vacuous.length, "test")} already ${red.vacuous.length === 1 ? "passes" : "pass"} before the feature`
+              : `! ${plural(red.vacuous.length, "test")} ${red.vacuous.length === 1 ? "passes" : "pass"} without code`,
+            tone: "warn",
+          }
+        : { label: "Red check", text: v.project ? "✓ all fail before the feature" : "✓ all fail with no code", tone: "ok" }
       : red.state === "broken"
         ? { label: "Red check", text: `✗ ${plural(red.clauses.length, "test")} won't load`, tone: "bad" }
         : red.state === "running" && !ended
@@ -63,8 +69,10 @@ export function pipelineSteps(v: RunView, ended: boolean): Step[] {
   for (const b of v.builds) {
     const label = `Build #${b.iteration}`;
     if (b.verify) {
-      const ok = b.verify.allPassed;
-      steps.push({ label, text: `${ok ? "✓" : "✗"} ${b.verify.passed} / ${b.verify.total} passed`, tone: ok ? "ok" : "bad" });
+      const broke = b.regressions?.length ?? 0;
+      const ok = b.verify.allPassed && !broke && b.typecheck !== false;
+      const extra = broke ? `, ${plural(broke, "regression")}` : b.typecheck === false ? ", doesn't typecheck" : "";
+      steps.push({ label, text: `${ok ? "✓" : "✗"} ${b.verify.passed} / ${b.verify.total} passed${extra}`, tone: ok ? "ok" : "bad" });
     } else if (ended) {
       steps.push({ label, text: b.stop === "refusal" ? "! Claude declined" : "– not verified", tone: b.stop === "refusal" ? "warn" : "dim" });
     } else if (b.state === "working") {
@@ -226,10 +234,27 @@ export function Outcome({ meta, view }: { meta: RunMeta; view: RunView }) {
   const limit = meta.limits?.iterations ?? view.limits?.iterations;
   const vacuous = meta.result?.vacuous ?? (view.red.state === "done" ? view.red.vacuous : []);
   const failing = view.clauses.filter((c) => c.latest && c.latest.status !== "passed").map((c) => c.id);
+  const onProject = meta.code === "project";
+  const regressions = meta.result?.regressions ?? view.builds.at(-1)?.regressions?.length ?? 0;
+  const commit = meta.baseCommit?.slice(0, 7);
+  const patchLinks =
+    onProject && (meta.result?.changed ?? 0) > 0 ? (
+      <>
+        <a href={patchUrl(meta.id, false)} className="btn" download>
+          Download patch
+        </a>
+        <a href={patchUrl(meta.id, true)} className="btn" download title="The change plus the feature's acceptance tests, so later runs check them too">
+          Patch with acceptance tests
+        </a>
+      </>
+    ) : null;
   const codeLink = (
-    <Link to={`/runs/${meta.id}/code`} className="btn">
-      View code
-    </Link>
+    <>
+      <Link to={`/runs/${meta.id}/code`} className="btn">
+        View code
+      </Link>
+      {patchLinks}
+    </>
   );
 
   let headline: ReactNode;
@@ -239,7 +264,17 @@ export function Outcome({ meta, view }: { meta: RunMeta; view: RunView }) {
   switch (meta.state) {
     case "passed":
       headline = `All ${total} clauses pass after ${plural(builds, "build")}`;
-      body = vacuous.length
+      body = onProject
+        ? [
+            `Every test of the project that passed at ${commit ?? "the base commit"} still passes.`,
+            vacuous.length
+              ? `${vacuous.join(", ")} already passed before the feature, so ${vacuous.length === 1 ? "its test" : "their tests"} may not check the new behaviour.`
+              : "",
+            `The patch applies with git apply at ${commit ?? "the base commit"}.`,
+          ]
+            .filter(Boolean)
+            .join(" ")
+        : vacuous.length
         ? vacuous.length === 1
           ? `The test for ${vacuous[0]} passed before any code existed, so it doesn't check anything. Worth tightening before you trust that clause.`
           : `The tests for ${vacuous.join(", ")} passed before any code existed, so they don't check anything. Worth tightening before you trust those clauses.`
@@ -248,7 +283,10 @@ export function Outcome({ meta, view }: { meta: RunMeta; view: RunView }) {
       break;
     case "failed":
       headline = `${passed} / ${total} clauses after ${builds}${limit ? ` of ${limit}` : ""} builds`;
-      body = `${failing.join(", ") || "Some clauses"} kept failing. The spec may be ambiguous, or the builder needs more attempts.`;
+      body =
+        regressions && !failing.length
+          ? `Every clause passes, but ${plural(regressions, "test")} of the project that passed at ${commit ?? "the base commit"} ${regressions === 1 ? "fails" : "fail"} now. If the feature changes that behaviour on purpose, update the test, commit, and run again.`
+          : `${failing.join(", ") || "Some clauses"} kept failing${regressions ? `, and ${plural(regressions, "test")} of the project broke` : ""}. The spec may be ambiguous, or the builder needs more attempts.`;
       actions = (
         <>
           {failing[0] && (

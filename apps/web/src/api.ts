@@ -36,6 +36,11 @@ export interface RunMeta {
   limits?: { iterations: number; tokens: number };
   /** The constitution both agents got, relative to the project's folder. Missing on older runs. */
   constitution?: string | null;
+  /** "project": the run built on the project's existing code, from `baseCommit`, and its code is a patch. */
+  code?: "project";
+  baseCommit?: string;
+  /** The project had uncommitted changes when the run was created; they aren't in the run. */
+  dirty?: boolean;
   startedAt?: number;
   endedAt?: number;
   result?: {
@@ -44,12 +49,19 @@ export interface RunMeta {
     total: number;
     vacuous: string[];
     tokens: { input: number; output: number };
+    /** code "project": the project's tests that passed at the base commit and failed at the last verify. */
+    regressions?: number;
+    /** code "project": files the patch adds, changes or deletes. */
+    changed?: number;
   };
   error?: string;
   eventCount: number;
 }
 
 export type StoredEvent = RunEvent & { seq: number };
+
+/** A run's patch against its base commit (code "project"), with or without the acceptance tests. */
+export const patchUrl = (id: string, withTests: boolean) => `${API}/runs/${encodeURIComponent(id)}/patch${withTests ? "?tests=1" : ""}`;
 
 export interface RunSettings {
   toolchain: string;
@@ -59,6 +71,10 @@ export interface RunSettings {
   effort: string;
   maxIterations: number;
   tokenBudget: number;
+  /** "empty" or "project" (runs build on the project's code). Missing from older servers. */
+  code?: "empty" | "project";
+  /** code "project": where each feature's acceptance tests go. */
+  acceptanceDir?: string;
 }
 
 /** Where a setting's value came from: `.specloop/projects.json`, a server env var, or the package default. */
