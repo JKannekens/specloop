@@ -30,6 +30,11 @@ export interface RunMeta {
   createdAt: number;
   /** The run's build limit and token budget, from its project's settings. Missing on older runs. */
   limits?: { iterations: number; tokens: number };
+  /**
+   * The constitution both agents got, relative to the project's folder, or null when the project
+   * has none. Missing on runs from before agents got the constitution.
+   */
+  constitution?: string | null;
   startedAt?: number;
   endedAt?: number;
   /** Filled in when the run ends. */

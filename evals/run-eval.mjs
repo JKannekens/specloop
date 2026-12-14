@@ -11,6 +11,7 @@
 //   SPECLOOP_EVAL_CASES=slugify,csv   only cases whose id contains one of these
 //   SPECLOOP_EVAL_EXECUTOR=local      run tests on the host instead of Docker
 //   SPECLOOP_EVAL_LLM=oracle|null     scripted models for checking the harness (no API calls)
+//   SPECLOOP_EVAL_CONSTITUTION=off    withhold the eval project's constitution from the agents
 //
 // Structural properties this encodes (so you don't have to remember them):
 //   - parameterized by --variant / --model / --reps (no hardcoded A/B pair)
@@ -150,18 +151,23 @@ const executor = process.env.SPECLOOP_EVAL_EXECUTOR === 'local'
   ? new LocalExecutor(join(EVALS_DIR, '../packages/sandbox'))
   : new DockerExecutor();
 const scripted = process.env.SPECLOOP_EVAL_LLM;
+const constitutionMode = process.env.SPECLOOP_EVAL_CONSTITUTION ?? 'on';
+if (!['on', 'off'].includes(constitutionMode)) throw new Error(`SPECLOOP_EVAL_CONSTITUTION must be on or off, got ${constitutionMode}`);
 if (scripted && !['oracle', 'null'].includes(scripted)) throw new Error(`SPECLOOP_EVAL_LLM must be oracle or null, got ${scripted}`);
 
 /** Return the list of input cases. Each must have a stable `id`. */
 async function loadCases() {
   const filters = (process.env.SPECLOOP_EVAL_CASES ?? '').split(',').map(s => s.trim()).filter(Boolean);
-  return loadEvalCases(filters).map(c => ({
-    id: c.id,
-    prompt: `${c.spec.title} (${c.spec.clauses.filter(cl => cl.kind === 'acceptance').length} acceptance clauses)`,
-    tags: [c.tier],
-    meta: { tier: c.tier },
-    evalCase: c,
-  }));
+  return loadEvalCases(filters).map(c => {
+    if (constitutionMode === 'off') delete c.constitution;
+    return {
+      id: c.id,
+      prompt: `${c.spec.title} (${c.spec.clauses.filter(cl => cl.kind === 'acceptance').length} acceptance clauses)`,
+      tags: [c.tier],
+      meta: { tier: c.tier, constitution: Boolean(c.constitution) },
+      evalCase: c,
+    };
+  });
 }
 
 /**

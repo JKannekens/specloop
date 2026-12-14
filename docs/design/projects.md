@@ -1,6 +1,6 @@
 # Design: projects
 
-Status: phase 1 is built. Phases 2 and 3 are proposals. The server README documents
+Status: phases 1 and 2 are built. Phase 3 is a proposal. The server README documents
 [projects as built](../../apps/server/README.md#projects).
 
 ## Why
@@ -29,8 +29,8 @@ the API before the UI is built on it.
 
 1. **Projects in the server** (this document). Group features and runs by project, with
    settings per project. No change to the agents, so eval results don't move.
-2. **Project context for the agents.** Give both agents the constitution. This changes the
-   prompts, so measure it with the eval set before and after.
+2. **Project context for the agents** ([built](#phase-2)). Give both agents the constitution.
+   This changes the prompts, so measure it with the eval set before and after.
 3. **Build on existing code.** The builder starts from the project's code instead of an empty
    `src/`, and verify runs the project's whole test suite to catch regressions. This changes
    the agents, the sandbox and what a run produces (a diff instead of a folder). It needs its
@@ -171,14 +171,55 @@ calls them yet, and the UI is still to come.
 - Running projects in parallel. Runs still go one at a time.
 - Constitution and existing code: phases 2 and 3.
 
+## Phase 2
+
+Both agents get the project's constitution.
+
+- **Finding it.** `findConstitution(root)` in `@specloop/core` checks
+  `.specify/memory/constitution.md`, then `memory/constitution.md` (open question 2). It skips a
+  path that leads out of the project (through a symlink), an empty file, and Spec Kit's template
+  before `/speckit.constitution` fills it in (`[PROJECT_NAME]` is still in it).
+  `GET /projects/:project` reports the path it found. The eval harness uses the same function.
+- **When it's read.** The server reads it when a run is created and records the path in
+  `RunMeta.constitution`. A queued run keeps the text it was created with.
+- **Where it goes.** At the end of each agent's system prompt, inside `<constitution>` tags, after
+  two lines on how to use it. The constitution applies to every feature, like the rest of the
+  system prompt, and the system prompt is the part that's cached between turns. Without a
+  constitution the prompts are byte for byte what they were before, so projects without one keep
+  the published eval results.
+- **What each agent does with it.**
+  - The test agent follows its rules for how tests are written, unless they conflict with
+    specloop's own rules (one file per clause and so on). It still tests each clause exactly as
+    written. A constitution rule is not a clause, so it gets no tests or assertions: that would
+    make the tests stricter than the spec, and verify could not map the results to a clause.
+  - The builder follows its rules. If a rule conflicts with the spec, the plan or specloop's
+    rules, those win and the builder names the rule in its finish summary. In Spec Kit the plan
+    has already passed a constitution check, so this should be rare.
+- **Isolation doesn't change.** The constitution is a project file, not test source. The builder
+  still never sees the tests.
+- **Measuring it.** The eval project now has a constitution, `evals/.specify/memory/constitution.md`,
+  with two rules that can be checked from the code and that neither agent followed unprompted:
+  every export has a JSDoc comment (rule II, the builder) and every test file opens by quoting
+  its clause (rule III, the test agent). The grader checks both (`evals/src/constitution.ts`).
+  On the 14 cases both runs finished (42 runs each), builders documented 84 of 84 exports (3
+  before) and test files quoted their clause 363 of 363 times (0 before). Pass rates, test
+  validity and mutants caught stayed at 100%, and a run cost about 17% more. Details:
+  [RESULTS.md](../../evals/RESULTS.md#constitution).
+
+Not in phase 2:
+
+- Verifying the constitution. Verify still checks spec clauses only. Whether the code follows the
+  constitution is only measured by the eval set, for its own two rules.
+- Other project context, such as existing code: phase 3.
+
 ## Open questions
 
 1. **Where do settings live?** Phase 1 keeps everything in the server's `projects.json`. The
    alternative is a `.specloop/config.json` inside each project repo, so settings are versioned
    with the specs, while the server only keeps the list of paths. Recommended: start with one
    file, and move settings into the repo when a second person works on a project.
-2. **Constitution path.** Current Spec Kit keeps it at `.specify/memory/constitution.md`, and
-   older versions at `memory/constitution.md`. Phase 2 should check both, and
-   `GET /projects/:project` can report which one it found.
+2. **Constitution path.** Resolved in phase 2. Current Spec Kit keeps it at
+   `.specify/memory/constitution.md`, and older versions at `memory/constitution.md`. specloop
+   checks both, current first, and `GET /projects/:project` reports which one it found.
 3. **Picking the toolchain.** Set by hand in phase 1. Later it could come from the plan's
    Technical Context ("Language: Python 3.12, Testing: pytest").

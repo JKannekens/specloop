@@ -13,6 +13,7 @@ code an agent writes actually satisfies that spec, clause by clause.
 - [x] **Step 3 (core): verifier that maps test results to clauses** (`packages/core/src/results.ts`)
 - [x] **Step 4a: dashboard API** with live SSE streaming, run history, replay and a no-cost demo mode (`apps/server`, [docs](apps/server/README.md))
 - [x] **Projects, phase 1**: features and runs grouped by project, with per-project settings ([design](docs/design/projects.md), [config](apps/server/README.md#projects))
+- [x] **Projects, phase 2**: both agents get the project's Spec Kit constitution ([design](docs/design/projects.md#phase-2), [eval results](evals/RESULTS.md#constitution)). With it, eval builders documented 84 of 84 exports (3 without) and every test file quoted its clause (none without), with pass rates unchanged at 100% and about 17% more cost per run
 - [x] **Step 4b: dashboard UI**: live runs, replay, code and diffs per build, clause details (`apps/web`, [docs](apps/web/README.md))
 - [x] **Step 5: eval set and published pass rates** (`evals`, [results](evals/RESULTS.md)): 45 of 45 runs on 15 features pass every hidden reference test, at a median $0.19 and 65 s per run
 
@@ -51,6 +52,11 @@ spec.md ──▶ validate ──▶ test agent ──▶ red check ──▶ bu
    message. Never the test source.
 7. Repeat until every clause passes, or the iteration or token budget runs out.
 
+**Project rules.** If the project has a Spec Kit constitution (`.specify/memory/constitution.md`,
+or `memory/constitution.md` from older Spec Kit versions), both agents get it in their system
+prompt. The test agent follows its rules for how tests are written, but still tests each clause
+exactly as written. The builder follows its rules unless one conflicts with the spec or the plan.
+
 **Isolation is enforced, not requested.** The two agents work in separate folders, and their
 file tools are scoped (`tests/` vs `src/`). Path traversal, absolute paths, `node_modules` and
 symlinks are all rejected. The end-to-end test checks that the builder's prompts never contain
@@ -62,7 +68,8 @@ test source.
   thinking, configurable effort, streaming and prompt caching on the system prompt.
 - `runAgent`: the tool-use loop, with a token budget shared across all agents in a run.
 - `runFeature`: the orchestrator above. It emits typed events (`agent-start`, `tool`, `verify`,
-  `vacuous-tests`, …) that the dashboard uses for live progress and replay.
+  `vacuous-tests`, …) that the dashboard uses for live progress and replay. Pass the project's
+  constitution as `constitution` to give it to both agents.
 - `Toolchain`: everything a run assumes about the project's language and test runner: seed files,
   test file names, the builder's checks, the verify command and report parser, and the
   language-specific prompt lines. `typescriptVitest` is the default and currently the only one;
@@ -113,6 +120,10 @@ acceptance clauses.
 open clarifications, duplicate IDs, stories with no acceptance scenarios, and tasks pointing
 at unknown stories or tasks. Warnings flag leftover template placeholders and scenarios
 that aren't in Given/When/Then form.
+
+`findConstitution()` finds a project's constitution: `.specify/memory/constitution.md`, then
+`memory/constitution.md`. It skips a path that leads out of the project (through a symlink), an
+empty file, and Spec Kit's template before it's filled in.
 
 `diffSpecs()` compares two versions of a spec and reports added, removed and changed clauses,
 ignoring whitespace. Tests linked to changed clauses are stale.

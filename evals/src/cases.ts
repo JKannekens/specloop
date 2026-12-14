@@ -1,6 +1,6 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
-import { parseSpec, parseTasks, type ParsedSpec, type ParsedTasks } from "@specloop/core";
+import { findConstitution, parseSpec, parseTasks, type ParsedSpec, type ParsedTasks } from "@specloop/core";
 
 export const EVALS_DIR = join(import.meta.dirname, "..");
 export const CASES_DIR = join(EVALS_DIR, "cases");
@@ -25,6 +25,11 @@ export interface EvalCase {
   spec: ParsedSpec;
   plan: string;
   tasks?: ParsedTasks;
+  /**
+   * The eval project's constitution (evals/.specify/memory/constitution.md), found the way the
+   * server finds a project's. The same for every case.
+   */
+  constitution?: string;
   /** Hidden from specloop: workspace-relative path → content. */
   referenceTests: Record<string, string>;
   solution: Record<string, string>;
@@ -51,6 +56,7 @@ function readTree(root: string, prefix: string): Record<string, string> {
 
 export function loadCase(entry: ManifestEntry): EvalCase {
   const dir = join(CASES_DIR, entry.id);
+  const constitution = findConstitution(EVALS_DIR);
   const read = (f: string) => readFileSync(join(dir, f), "utf8");
   const ref = join(dir, "reference");
   return {
@@ -60,6 +66,7 @@ export function loadCase(entry: ManifestEntry): EvalCase {
     spec: parseSpec(read("spec.md"), "spec.md"),
     plan: existsSync(join(dir, "plan.md")) ? read("plan.md") : "",
     ...(existsSync(join(dir, "tasks.md")) ? { tasks: parseTasks(read("tasks.md"), "tasks.md") } : {}),
+    ...(constitution ? { constitution: constitution.text } : {}),
     referenceTests: readTree(join(ref, "tests"), "tests"),
     solution: readTree(join(ref, "solution"), "src"),
     mutants: existsSync(join(ref, "mutants.json")) ? (JSON.parse(readFileSync(join(ref, "mutants.json"), "utf8")) as Mutant[]) : [],

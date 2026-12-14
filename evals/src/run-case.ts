@@ -49,6 +49,7 @@ export async function runCase(
       spec: c.spec,
       plan: c.plan,
       ...(c.tasks ? { tasks: c.tasks } : {}),
+      ...(c.constitution ? { constitution: c.constitution } : {}),
       keepWorkspaces: true,
       onEvent: (e) => events.push(e),
     });

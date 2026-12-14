@@ -9,6 +9,7 @@ import {
   type LLM,
   type RunEvent,
 } from "@specloop/agents";
+import { findConstitution, type Constitution } from "@specloop/core";
 import { DockerExecutor, LocalExecutor, type Executor } from "@specloop/sandbox";
 import type { Feature } from "./features.js";
 import { DEFAULT_PROJECT_ID, type Project, type ProjectRepo } from "./projects.js";
@@ -34,6 +35,8 @@ interface QueuedRun {
   meta: RunMeta;
   project: Project;
   feature: Feature;
+  /** Read when the run is created, so a later edit doesn't change a queued run. */
+  constitution: Constitution | null;
   llm: LLM;
   /** Aborted by stop(), whether the run is still queued or already running. */
   stop: AbortController;
@@ -68,6 +71,7 @@ export class RunManager {
       throw new RunRequestError(`Claude mode: ${NO_CREDENTIALS_MESSAGE}`);
     }
     const llm = this.llmFor(mode, project, feature);
+    const constitution = findConstitution(project.root);
     const meta = await this.store.create({
       id: randomUUID(),
       project: projectId,
@@ -75,13 +79,14 @@ export class RunManager {
       mode,
       model: llm.model,
       limits: { iterations: project.settings.maxIterations, tokens: project.settings.tokenBudget },
+      constitution: constitution?.path ?? null,
       state: "queued",
       createdAt: Date.now(),
     });
     const snapshot = structuredClone(meta); // the queued state, before the run mutates it
     const stop = new AbortController();
     this.stoppable.set(meta.id, stop);
-    this.queue.push({ meta, project, feature, llm, stop });
+    this.queue.push({ meta, project, feature, constitution, llm, stop });
     void this.pump();
     return snapshot;
   }
@@ -126,7 +131,7 @@ export class RunManager {
     return this.active;
   }
 
-  private async execute({ meta, project, feature, llm, stop }: QueuedRun): Promise<void> {
+  private async execute({ meta, project, feature, constitution, llm, stop }: QueuedRun): Promise<void> {
     const { id } = meta;
     const { settings } = project;
     if (stop.signal.aborted) {
@@ -143,6 +148,7 @@ export class RunManager {
         spec: feature.spec,
         plan: feature.plan,
         ...(feature.tasks ? { tasks: feature.tasks } : {}),
+        ...(constitution ? { constitution: constitution.text } : {}),
         toolchain: toolchains[settings.toolchain]!, // checked when the projects were loaded
         maxIterations: settings.maxIterations,
         maxTokens: settings.tokenBudget,

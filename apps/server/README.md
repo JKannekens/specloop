@@ -60,6 +60,22 @@ outside `root`, or a duplicate or unsafe id.
 `tokenBudget` is the budget for a whole run. The cap on a single model response is not a
 project setting. The published eval pass rates were measured with the defaults.
 
+### Constitution
+
+Both agents get the project's Spec Kit constitution in their system prompt: the test agent
+follows its rules for writing tests, the builder its rules for code. The server looks for it in
+the project's folder, at `.specify/memory/constitution.md` first and `memory/constitution.md`
+(older Spec Kit versions) second. These don't count:
+
+- a path that leads out of the project's folder, for example through a symlink
+- an empty file
+- Spec Kit's template before `/speckit.constitution` fills it in (it still has `[PROJECT_NAME]`)
+
+`GET /projects/:project` reports which path it found (`constitution`, or `null`). A run reads the
+constitution when it is created, so an edit doesn't change a run that is already queued, and
+records the path in its `constitution` field. The whole file goes into every model call, so a long
+constitution adds to every call's input tokens (the system prompt is cached between turns).
+
 The eval cases work as a project too:
 `{ "id": "evals", "name": "Eval cases", "root": "evals", "specsDir": "cases" }`. Only `spec.md`,
 `plan.md` and `tasks.md` are read, so the hidden `reference/` folders are never served.
@@ -74,7 +90,7 @@ The eval cases work as a project too:
 | GET    | `/projects/:project/features/:id`  | Parsed spec, plan, tasks and validation issues                   |
 | POST   | `/runs`                            | `{ "project": "examples", "feature": "002-slugify", "mode": "demo" }` → `202` and the run |
 | GET    | `/runs`                            | All runs, newest first. `?project=examples` for one project's    |
-| GET    | `/runs/:id`                        | One run: project, feature, state, limits, timings, result        |
+| GET    | `/runs/:id`                        | One run: project, feature, state, limits, constitution, timings, result |
 | GET    | `/runs/:id/events`                 | Events as JSON (`?after=N`), or an SSE stream                    |
 | POST   | `/runs/:id/stop`                   | Stop a queued or running run → `202` and the run. `409` if it has already ended |
 | GET    | `/runs/:id/files`                  | The run's saved files: `[{ stage, iteration, files }]`           |
@@ -90,7 +106,9 @@ A run's `state` is `queued`, then `running`, then one of:
 - `interrupted` (the server stopped mid-run) or `crashed` (the error is in `error`)
 
 `limits` holds the run's build limit and token budget (`{ iterations, tokens }`), taken from its
-project's settings when the run is created.
+project's settings when the run is created. `constitution` is the path of the constitution both agents
+got, relative to the project's folder, or `null` when the project has none (missing on runs from
+before agents got it).
 
 ### Stopping
 

@@ -1,9 +1,9 @@
-import { cp, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdtemp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FastifyInstance } from "fastify";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { demoFiles, slugifyDemo, type LLM } from "@specloop/agents";
+import { demoFiles, slugifyDemo, type LLM, type ScriptedLLM } from "@specloop/agents";
 import { buildApp } from "../src/app.js";
 import { loadProjects, PACKAGE_DEFAULTS, ProjectRepo, type Project, type RunSettings } from "../src/projects.js";
 import { RunManager, type RunnerConfig } from "../src/runner.js";
@@ -107,6 +107,23 @@ describe("projects", () => {
     });
     expect(other.body).not.toContain(dir);
     expect((await app.inject("/projects/examples")).json().constitution).toBeNull();
+  });
+
+  it("reports the older constitution path, and ignores one that leads out of the project", async () => {
+    const other = join(dir, "other");
+    const constitution = async () => (await app.inject("/projects/other")).json().constitution;
+    await rm(join(other, ".specify"), { recursive: true });
+    expect(await constitution()).toBeNull();
+
+    await mkdir(join(other, "memory"));
+    await writeFile(join(other, "memory", "constitution.md"), "# Older Constitution\n");
+    expect(await constitution()).toBe("memory/constitution.md");
+
+    await rm(join(other, "memory"), { recursive: true });
+    await writeFile(join(dir, "outside.md"), "# Not this project's\n");
+    await mkdir(join(other, ".specify", "memory"), { recursive: true });
+    await symlink(join(dir, "outside.md"), join(other, ".specify", "memory", "constitution.md"));
+    expect(await constitution()).toBeNull();
   });
 
   it.each(["/projects/nope", "/projects/nope/features", "/projects/nope/features/002-slugify", "/projects/..", "/projects/%2E%2E/features"])(
@@ -305,6 +322,28 @@ describe("runs", () => {
     const second = (await demoRun()).json<RunMeta>();
     await runs.idle();
     expect(store.get(second.id)!.state).toBe("budget-exceeded");
+  });
+
+  it("gives both agents the project's constitution and records which one", async () => {
+    const llms: ScriptedLLM[] = [];
+    const makeLLM = (): LLM => {
+      const llm = slugifyDemo(0);
+      llms.push(llm);
+      return llm;
+    };
+    await setup(0, { makeLLM });
+    const withIt = (await demoRun("other", "001-copy")).json<RunMeta>();
+    const without = (await demoRun()).json<RunMeta>();
+    expect(withIt.constitution).toBe(".specify/memory/constitution.md");
+    expect(without.constitution).toBeNull();
+    await runs.idle();
+    expect(store.get(withIt.id)).toMatchObject({ state: "passed", constitution: ".specify/memory/constitution.md" });
+
+    const [other, examples] = llms.map((l) => l.calls.map((c) => c.system));
+    const agents = (systems: string[]) => new Set(systems.map((s) => s.split("\n")[0]));
+    expect(agents(other!)).toEqual(new Set(["You are the test author on a spec-driven team.", "You are the builder on a spec-driven team."]));
+    for (const system of other!) expect(system).toContain("<constitution>\n# Constitution\n</constitution>");
+    for (const system of examples!) expect(system).not.toContain("constitution");
   });
 
   it("allows the dashboard origin via CORS", async () => {
