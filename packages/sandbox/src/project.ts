@@ -16,10 +16,14 @@ interface Output {
   stderr: string;
 }
 
-/** Runs git with the given arguments in `cwd`, without a shell. */
-export function git(cwd: string, args: string[], input?: string): Promise<Output> {
+/** Runs git with the given arguments in `cwd`, without a shell. `env` adds to the environment. */
+export function git(cwd: string, args: string[], input?: string, env: Record<string, string> = {}): Promise<Output> {
   return new Promise((resolve) => {
-    const child = spawn("git", args, { cwd, stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"], env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+    const child = spawn("git", args, {
+      cwd,
+      stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0", ...env },
+    });
     let stdout = "";
     let stderr = "";
     child.stdout?.on("data", (b: Buffer) => (stdout += b.toString("utf8")));
@@ -33,8 +37,8 @@ export function git(cwd: string, args: string[], input?: string): Promise<Output
   });
 }
 
-async function gitOk(cwd: string, args: string[]): Promise<string> {
-  const r = await git(cwd, args);
+async function gitOk(cwd: string, args: string[], input?: string, env?: Record<string, string>): Promise<string> {
+  const r = await git(cwd, args, input, env);
   if (r.code !== 0) throw new Error(`git ${args.join(" ")} failed: ${(r.stderr || r.stdout).trim().slice(0, 500)}`);
   return r.stdout.trim();
 }
@@ -128,5 +132,51 @@ export async function makePatch(baseDir: string, files: Record<string, string>, 
     return r.stdout;
   } finally {
     await rm(work, { recursive: true, force: true });
+  }
+}
+
+/** Why a run can't be applied to a branch: something the user can see and fix, not a crash. */
+export class ApplyRefused extends Error {}
+
+/**
+ * Commits `patch` (from makePatch, with paths relative to the project's folder `root`) on top of
+ * `baseCommit`, as the new branch `branch`. It works on git's objects only, through a temporary
+ * index: nothing is checked out, so the working tree, the index, the current branch and the
+ * uncommitted work stay as they are, and the repository's hooks don't run. The branch is created
+ * only if it doesn't exist yet. The commit is from the repository's own git identity.
+ */
+export async function commitToBranch(opts: { root: string; baseCommit: string; branch: string; patch: string; message: string }): Promise<{ branch: string; commit: string }> {
+  const { root, baseCommit, branch, patch, message } = opts;
+  const ref = `refs/heads/${branch}`;
+  if ((await git(root, ["check-ref-format", ref])).code !== 0) throw new ApplyRefused(`Not a valid branch name: ${branch}`);
+  if ((await git(root, ["rev-parse", "--verify", "--quiet", ref])).code === 0) throw new ApplyRefused(`The branch ${branch} already exists`);
+  if ((await git(root, ["cat-file", "-e", `${baseCommit}^{commit}`])).code !== 0) {
+    throw new ApplyRefused(`The run's base commit ${baseCommit.slice(0, 12)} isn't in the repository any more`);
+  }
+  if (!patch.trim()) throw new ApplyRefused("The run didn't change anything");
+
+  const prefix = (await gitOk(root, ["rev-parse", "--show-prefix"])).replace(/\/$/, "");
+  const top = await gitOk(root, ["rev-parse", "--show-toplevel"]);
+  const tmp = await mkdtemp(join(tmpdir(), "specloop-apply-"));
+  const env = { GIT_INDEX_FILE: join(tmp, "index") };
+  try {
+    await gitOk(top, ["read-tree", baseCommit], undefined, env);
+    const applied = await git(top, ["apply", "--cached", ...(prefix ? [`--directory=${prefix}`] : []), "-"], patch, env);
+    if (applied.code !== 0) throw new ApplyRefused(`The patch doesn't apply at ${baseCommit.slice(0, 12)}: ${applied.stderr.trim().slice(0, 500)}`);
+    const tree = await gitOk(top, ["write-tree"], undefined, env);
+    const made = await git(top, ["commit-tree", tree, "-p", baseCommit, "-F", "-"], message);
+    if (made.code !== 0) {
+      const who = /identity|user\.name|user\.email|email address/i.test(made.stderr);
+      throw new ApplyRefused(
+        who ? "git doesn't know who you are in this repository. Set user.name and user.email, then apply again." : `git commit-tree failed: ${made.stderr.trim().slice(0, 500)}`,
+      );
+    }
+    const commit = made.stdout.trim();
+    // "" as the old value: create the ref only if nothing else created it in the meantime.
+    const created = await git(top, ["update-ref", "-m", "specloop: apply a run", ref, commit, ""]);
+    if (created.code !== 0) throw new ApplyRefused(`The branch ${branch} already exists`);
+    return { branch, commit };
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
   }
 }

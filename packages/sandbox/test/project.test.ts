@@ -5,6 +5,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  ApplyRefused,
+  commitToBranch,
   DockerExecutor,
   headCommit,
   hasUncommittedChanges,
@@ -116,6 +118,76 @@ describe("makePatch", () => {
     expect(await readFile(join(root, "src/a.ts"), "utf8")).toBe("export const a = 2;\n");
     expect(await readFile(join(root, "src/new.ts"), "utf8")).toBe("export const n = 0;\n");
     await expect(stat(join(root, "src/old.ts"))).rejects.toThrow();
+  });
+});
+
+describe("commitToBranch", () => {
+  /** A repository whose git identity is set, as a user's would be. */
+  async function userRepo(files: Record<string, string>): Promise<string> {
+    const root = await repo(files);
+    sh(root, "config", "user.name", "Dev");
+    sh(root, "config", "user.email", "dev@example.com");
+    return root;
+  }
+  /** The run's patch: the project at `commit`, with these changes. */
+  async function patchAt(root: string, commit: string, files: Record<string, string>, deleted: string[] = []): Promise<string> {
+    const base = await temp();
+    await snapshotCommit(root, commit, base);
+    return makePatch(base, files, deleted);
+  }
+
+  it("commits the change on a new branch at the base commit, and leaves the checkout alone", async () => {
+    const root = await userRepo({ "src/a.ts": "export const a = 1;\n", "src/old.ts": "old\n" });
+    const base = await headCommit(root);
+    const patch = await patchAt(root, base, { "src/a.ts": "export const a = 2;\n", "tests/acceptance/001-x/US1-AS1.test.ts": "test\n" }, ["src/old.ts"]);
+    // Since the run: another commit, uncommitted work, and a hook that would leave a mark.
+    await put(root, { "src/b.ts": "b\n" });
+    sh(root, "add", "-A");
+    sh(root, "commit", "-q", "-m", "later");
+    await put(root, { "src/a.ts": "export const a = 99; // work in progress\n", ".git/hooks/pre-commit": "#!/bin/sh\ntouch hook-ran\n", ".git/hooks/post-commit": "#!/bin/sh\ntouch hook-ran\n" });
+    execFileSync("chmod", ["+x", join(root, ".git/hooks/pre-commit"), join(root, ".git/hooks/post-commit")]);
+    const head = await headCommit(root);
+    const status = sh(root, "status", "--porcelain");
+
+    const r = await commitToBranch({ root, baseCommit: base, branch: "specloop/001-x-abcd1234", patch, message: "specloop: 001-x (run abcd1234)\n\nGenerated-by: specloop run abcd1234\n" });
+    expect(r.branch).toBe("specloop/001-x-abcd1234");
+    expect(sh(root, "rev-parse", `${r.commit}^`).trim()).toBe(base);
+    expect(sh(root, "show", `${r.commit}:src/a.ts`)).toBe("export const a = 2;\n");
+    expect(sh(root, "show", `${r.commit}:tests/acceptance/001-x/US1-AS1.test.ts`)).toBe("test\n");
+    expect(sh(root, "ls-tree", "-r", "--name-only", r.commit).split("\n")).not.toContain("src/old.ts");
+    expect(sh(root, "log", "-1", "--format=%an <%ae>%n%B", r.commit)).toBe("Dev <dev@example.com>\nspecloop: 001-x (run abcd1234)\n\nGenerated-by: specloop run abcd1234\n\n");
+
+    // The checkout is as it was: same commit, branch, uncommitted work and status; no hook ran.
+    expect(await headCommit(root)).toBe(head);
+    expect(sh(root, "branch", "--show-current").trim()).toBe("main");
+    expect(await readFile(join(root, "src/a.ts"), "utf8")).toBe("export const a = 99; // work in progress\n");
+    expect(sh(root, "status", "--porcelain")).toBe(status);
+    expect(existsSync(join(root, "hook-ran"))).toBe(false);
+
+    // Never twice.
+    await expect(commitToBranch({ root, baseCommit: base, branch: r.branch, patch, message: "again" })).rejects.toThrow(new ApplyRefused("The branch specloop/001-x-abcd1234 already exists"));
+  });
+
+  it("puts a project in a subfolder back in its folder", async () => {
+    const root = await userRepo({ "apps/web/src/x.ts": "x\n", "other/y.ts": "y\n" });
+    const web = join(root, "apps/web");
+    const base = await headCommit(root);
+    const patch = await patchAt(web, base, { "src/x.ts": "x2\n" });
+    const r = await commitToBranch({ root: web, baseCommit: base, branch: "specloop/sub", patch, message: "m" });
+    expect(sh(root, "show", `${r.commit}:apps/web/src/x.ts`)).toBe("x2\n");
+    expect(sh(root, "show", `${r.commit}:other/y.ts`)).toBe("y\n");
+  });
+
+  it("refuses a missing base commit, a patch that doesn't apply and a bad branch name", async () => {
+    const root = await userRepo({ "src/a.ts": "a\n" });
+    const base = await headCommit(root);
+    const patch = await patchAt(root, base, { "src/a.ts": "b\n" });
+    const opts = { root, baseCommit: base, branch: "specloop/x", patch, message: "m" };
+    await expect(commitToBranch({ ...opts, baseCommit: "0123456789abcdef0123456789abcdef01234567" })).rejects.toThrow(/base commit 0123456789ab isn't in the repository any more/);
+    await expect(commitToBranch({ ...opts, patch: patch.replace("-a", "-not-there") })).rejects.toThrow(/The patch doesn't apply at/);
+    await expect(commitToBranch({ ...opts, branch: "bad..name" })).rejects.toThrow(/Not a valid branch name/);
+    await expect(commitToBranch({ ...opts, patch: "" })).rejects.toThrow(/didn't change anything/);
+    expect(sh(root, "branch", "--list", "specloop/*")).toBe("");
   });
 });
 

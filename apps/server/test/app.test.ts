@@ -547,6 +547,9 @@ A caller keeps a number within a range.
     git("init", "-q", "-b", "main");
     git("add", "-A");
     git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "base");
+    // Your own identity in the repository: applied commits are from you.
+    git("config", "user.name", "Dev");
+    git("config", "user.email", "dev@example.com");
 
     const file = join(dir, "projects.json");
     await writeFile(file, JSON.stringify({ projects: [{ id: "shop", root: shop, settings: { code: "project" } }] }));
@@ -615,10 +618,45 @@ A caller keeps a number within a range.
     expect((await app.inject(`/runs/${again.json().id}/patch`)).body).not.toContain("edited");
   }, 120_000);
 
+  it("applies a passed run to a new branch, once, without touching the checkout", async () => {
+    const { shop } = await setupShop();
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: shop, encoding: "utf8" });
+    const base = git("rev-parse", "HEAD").trim();
+    const start = await app.inject({ method: "POST", url: "/runs", payload: { project: "shop", feature: "003-clamp", mode: "claude" } });
+    const id = start.json().id as string;
+    // Not before it has passed.
+    expect((await app.inject({ method: "POST", url: `/runs/${id}/apply` })).statusCode).toBe(409);
+    await runs.idle();
+    await writeFile(join(shop, "src/math.ts"), ADD + "// work in progress\n");
+
+    const res = await app.inject({ method: "POST", url: `/runs/${id}/apply` });
+    expect(res.statusCode).toBe(201);
+    const branch = `specloop/003-clamp-${id.slice(0, 8)}`;
+    expect(res.json().applied).toMatchObject({ branch, commit: expect.stringMatching(/^[0-9a-f]{40}$/) });
+    expect((await app.inject(`/runs/${id}`)).json().applied.branch).toBe(branch);
+    expect(git("show", `${branch}:src/math.ts`)).toBe(ADD + CLAMP);
+    expect(git("show", `${branch}:tests/acceptance/003-clamp/US1-AS1.test.ts`)).toBe(TEST);
+    expect(git("rev-parse", `${branch}^`).trim()).toBe(base);
+    const log = git("log", "-1", "--format=%an%n%B", branch);
+    expect(log).toContain("Dev\nspecloop: 003-clamp (run ");
+    expect(log).toContain("Clamp.\n1 of 1 clauses pass after 1 build, with no regressions.");
+    expect(log).toContain(`Generated-by: specloop run ${id}`);
+    // The checkout: same branch, and the uncommitted edit is still there.
+    expect(git("branch", "--show-current").trim()).toBe("main");
+    expect(await readFile(join(shop, "src/math.ts"), "utf8")).toBe(ADD + "// work in progress\n");
+
+    const again = await app.inject({ method: "POST", url: `/runs/${id}/apply` });
+    expect(again.statusCode).toBe(409);
+    expect(again.json().error).toBe(`This run is already applied to ${branch}`);
+    expect((await app.inject({ method: "POST", url: "/runs/nope/apply" })).statusCode).toBe(404);
+  }, 120_000);
+
   it("has no patch for a run that didn't build on existing code", async () => {
     await setup();
     const res = await demoRun();
     await runs.idle();
     expect((await app.inject(`/runs/${res.json().id}/patch`)).statusCode).toBe(404);
+    const apply = await app.inject({ method: "POST", url: `/runs/${res.json().id}/apply` });
+    expect([apply.statusCode, apply.json().error]).toEqual([409, "This run didn't build on the project's code, so there's no change to apply"]);
   });
 });

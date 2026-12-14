@@ -19,7 +19,7 @@ code an agent writes actually satisfies that spec, clause by clause.
 - [x] **Claude Code backend, phase 1**: run the agents through Claude Code on a Claude subscription instead of API credit, without weakening their isolation. On a Pro subscription, `01-slugify` passed in one build and 41 s, using about 1% of the 5-hour window ([design](docs/design/claude-code-backend.md), [setup](apps/server/README.md#claude-code-backend))
 - [x] **Claude Code backend, phase 2**: the queue pauses until the plan's limit resets, and the evals can run on Claude Code (`--backend claude-code`; [first run](evals/RESULTS.md#claude-code-backend)) ([design](docs/design/claude-code-backend.md#phase-2))
 - [x] **Projects, phase 3a**: build on a project's existing code (`"code": "project"`). The builder starts from the repo at a commit, with the project's own dependencies; verify also runs the project's test suite to catch regressions, and a run produces a patch ([design](docs/design/existing-code.md), [setup](apps/server/README.md#building-on-existing-code))
-- [ ] **Projects, phase 3b**: apply a passed run to a new branch of the project ([design](docs/design/existing-code.md#applying-a-run-phase-3b))
+- [x] **Projects, phase 3b**: apply a passed run to a new branch of the project, with its acceptance tests, without touching your checkout ([design](docs/design/existing-code.md#applying-a-run-phase-3b))
 
 ## Try it
 
