@@ -1,4 +1,4 @@
-import { api, type ProjectDetail, type ProjectSummary } from "../api.js";
+import { api, type ProjectDetail, type ProjectSummary, type RunSettings, type SettingSource } from "../api.js";
 import { Layout, lastProject } from "../components/layout.js";
 import { ErrorCard, Loading, StateChip } from "../components/ui.js";
 import { ago, num } from "../format.js";
@@ -98,15 +98,45 @@ export function ProjectSettings({ id, compact }: { id: string; compact?: boolean
   );
 }
 
-function SettingsList({ p, compact }: { p: ProjectDetail; compact?: boolean | undefined }) {
+const ENV_VARS: Partial<Record<keyof RunSettings, string>> = {
+  maxIterations: "SPECLOOP_MAX_ITERATIONS",
+  tokenBudget: "SPECLOOP_MAX_TOKENS",
+};
+
+/** Says where a setting's value came from, next to the value. */
+function SourceTag({ setting, source }: { setting: keyof RunSettings; source: SettingSource | undefined }) {
+  if (!source) return null;
+  const [label, title] =
+    source === "project"
+      ? ["set for this project", "Set in .specloop/projects.json"]
+      : source === "env"
+        ? [`from ${ENV_VARS[setting] ?? "an env var"}`, "Set by an environment variable on the server"]
+        : ["default", "Not set for this project or by the server's environment, so the package default"];
+  return (
+    <span className="dim" style={{ fontSize: 12, marginRight: 10 }} title={title}>
+      {label}
+    </span>
+  );
+}
+
+export function SettingsList({ p, compact }: { p: ProjectDetail; compact?: boolean | undefined }) {
   const s = p.settings;
+  const row = (label: string, setting: keyof RunSettings, value: string) => (
+    <div className="kv">
+      <span>{label}</span>
+      <span>
+        <SourceTag setting={setting} source={p.sources?.[setting]} />
+        <span className="mono">{value}</span>
+      </span>
+    </div>
+  );
   return (
     <div className="stack" style={{ fontSize: 13 }}>
-      <div className="kv"><span>Model</span><span className="mono">{s.model}</span></div>
-      <div className="kv"><span>Effort</span><span className="mono">{s.effort}</span></div>
-      <div className="kv"><span>Max builds</span><span className="mono">{num(s.maxIterations)}</span></div>
-      <div className="kv"><span>Token budget</span><span className="mono">{num(s.tokenBudget)}</span></div>
-      <div className="kv"><span>Toolchain</span><span className="mono">{s.toolchain}</span></div>
+      {row("Model", "model", s.model)}
+      {row("Effort", "effort", s.effort)}
+      {row("Max builds", "maxIterations", num(s.maxIterations))}
+      {row("Token budget", "tokenBudget", num(s.tokenBudget))}
+      {row("Toolchain", "toolchain", s.toolchain)}
       {!compact && (
         <>
           <div className="kv"><span>Specs folder</span><span className="mono">{p.specsDir}</span></div>

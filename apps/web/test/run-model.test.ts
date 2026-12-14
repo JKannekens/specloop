@@ -47,6 +47,21 @@ describe("deriveRun on a recorded demo run", () => {
     ]);
   });
 
+  it("tells refused calls from ones that just failed, and marks old runs that didn't say", () => {
+    const tool = (seq: number, refused: boolean | undefined) =>
+      ({ seq, at: demoEvents[0]!.at, type: "tool", agent: "builder", name: "read_file", path: `src/${seq}.ts`, ok: false, ...(refused === undefined ? {} : { refused }) }) as StoredEvent;
+    const w = deriveRun([demoEvents[0]!, tool(2, true), tool(3, false), tool(4, undefined)]);
+    expect(w.refused.map((r) => [r.seq, r.unsure ?? false])).toEqual([
+      [2, false],
+      [4, true],
+    ]);
+    expect(w.timeline.slice(1).map((e) => [e.text, e.tone, e.kind])).toEqual([
+      ["⊘ read_file src/2.ts · refused", "bad", "refused"],
+      ["✗ read_file src/3.ts · failed", "warn", "other"],
+      ["⊘ read_file src/4.ts · refused or failed", "bad", "refused"],
+    ]);
+  });
+
   it("builds a timeline without token and file bookkeeping", () => {
     const steps = demoEvents.filter(isStep);
     expect(v.timeline.map((e) => e.seq)).toEqual(steps.map((e) => e.seq));

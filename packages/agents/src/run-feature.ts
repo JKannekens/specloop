@@ -20,7 +20,12 @@ export type RunEvent = { at: number } & (
   | { type: "run-start"; targets: string[]; model: string; sandbox: string; limits: { iterations: number; tokens: number } }
   | { type: "blocked"; issues: Issue[] }
   | { type: "agent-start"; agent: AgentName; iteration: number }
-  | { type: "tool"; agent: AgentName; name: string; path?: string; ok: boolean; check?: string; passed?: boolean }
+  /**
+   * A tool call. When `ok` is false, `refused` says whether the call broke the agent's rules
+   * (true) or just went wrong, like a missing file (false). Runs recorded before the field
+   * existed have neither.
+   */
+  | { type: "tool"; agent: AgentName; name: string; path?: string; ok: boolean; refused?: boolean; check?: string; passed?: boolean }
   /** Run token totals so far, after each model call. */
   | { type: "usage"; agent: AgentName; tokens: { input: number; output: number } }
   /** A snapshot of tests/ or src/ went to onFiles. */
@@ -176,12 +181,13 @@ export async function runFeature(opts: RunOptions): Promise<RunResult> {
   await seed(buildSb, toolchain);
 
   const events = (agent: AgentName) => ({
-    onTool: (name: string, input: Record<string, unknown>, ok: boolean, output: string) =>
+    onTool: (name: string, input: Record<string, unknown>, ok: boolean, output: string, refused: boolean) =>
       emit({
         type: "tool",
         agent,
         name,
         ok,
+        ...(ok ? {} : { refused }),
         ...(typeof input.path === "string" ? { path: input.path } : {}),
         ...(name === "run_check" && ok && typeof input.check === "string"
           ? { check: input.check, passed: checkPassed(input.check, output) }

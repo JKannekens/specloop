@@ -1,5 +1,5 @@
-import type { Sandbox, Workspace } from "@specloop/sandbox";
-import { ToolError, type Tool } from "./loop.js";
+import { PathEscapeError, type Sandbox, type Workspace } from "@specloop/sandbox";
+import { ToolError, ToolRefused, type Tool } from "./loop.js";
 
 const MAX_FILE_BYTES = 200_000;
 
@@ -7,6 +7,12 @@ function str(input: Record<string, unknown>, key: string): string {
   const v = input[key];
   if (typeof v !== "string") throw new ToolError(`"${key}" must be a string`);
   return v;
+}
+
+/** A path the workspace rejects (escapes it, node_modules, a symlink) is a refusal, not a mistake. */
+function refuseEscapes(e: unknown): never {
+  if (e instanceof PathEscapeError) throw new ToolRefused(e.message);
+  throw e;
 }
 
 const under = (prefixes: string[]) => (p: string) =>
@@ -34,9 +40,9 @@ export function fileTools(ws: Workspace, scope: { read: string[]; write: string[
       async run(input) {
         const path = str(input, "path");
         const content = str(input, "content");
-        if (!canWrite(path)) throw new ToolError(`You can only write in: ${scope.write.join(", ")}`);
+        if (!canWrite(path)) throw new ToolRefused(`You can only write in: ${scope.write.join(", ")}`);
         if (content.length > MAX_FILE_BYTES) throw new ToolError("File too large");
-        await ws.write(path, content);
+        await ws.write(path, content).catch(refuseEscapes);
         return `Wrote ${path} (${content.split("\n").length} lines)`;
       },
     },
@@ -50,8 +56,9 @@ export function fileTools(ws: Workspace, scope: { read: string[]; write: string[
       },
       async run(input) {
         const path = str(input, "path");
-        if (!canRead(path)) throw new ToolError(`You can only read in: ${scope.read.join(", ")}`);
-        return ws.read(path).catch(() => {
+        if (!canRead(path)) throw new ToolRefused(`You can only read in: ${scope.read.join(", ")}`);
+        return ws.read(path).catch((e: unknown) => {
+          if (e instanceof PathEscapeError) refuseEscapes(e);
           throw new ToolError(`No such file: ${path}`);
         });
       },

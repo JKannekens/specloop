@@ -33,6 +33,9 @@ export const PACKAGE_DEFAULTS: RunSettings = {
   tokenBudget: RUN_DEFAULTS.maxTokens,
 };
 
+/** Where a setting's value came from: the projects file, a server env var, or the package default. */
+export type SettingSource = "project" | "env" | "default";
+
 export interface Project {
   id: string;
   name: string;
@@ -42,6 +45,7 @@ export interface Project {
   specsDir: string;
   /** Every setting, with defaults filled in for the ones the project leaves out. */
   settings: RunSettings;
+  sources: Record<keyof RunSettings, SettingSource>;
   features: FeatureRepo;
 }
 
@@ -78,8 +82,10 @@ export interface LoadOptions {
   fallbackFeaturesDir: string;
   /** Relative roots in the file resolve against this folder: the specloop repo root. */
   baseDir: string;
-  /** Values for settings a project leaves out. */
+  /** Values for settings that neither a project nor the environment sets. */
   defaults: RunSettings;
+  /** Values the server's env vars set, for settings a project leaves out. */
+  fromEnv?: Partial<RunSettings>;
 }
 
 /**
@@ -134,12 +140,17 @@ function build(entry: z.infer<typeof Entry>, opts: LoadOptions): Project {
   if (!inside(root, specs) || (existsSync(specs) && !inside(realpathSync(root), realpathSync(specs)))) {
     throw new Error(`specsDir must stay inside root: ${entry.specsDir}`);
   }
-  const settings: RunSettings = { ...opts.defaults, ...entry.settings };
+  const fromEnv = opts.fromEnv ?? {};
+  const settings: RunSettings = { ...opts.defaults, ...fromEnv, ...entry.settings };
+  const keys = Object.keys(opts.defaults) as (keyof RunSettings)[];
+  const sources = Object.fromEntries(
+    keys.map((k) => [k, entry.settings[k] !== undefined ? "project" : fromEnv[k] !== undefined ? "env" : "default"]),
+  ) as Record<keyof RunSettings, SettingSource>;
   // Own keys only: "constructor" or "__proto__" must not pass as a toolchain.
   if (!Object.hasOwn(toolchains, settings.toolchain)) {
     throw new Error(`unknown toolchain "${settings.toolchain}" (known: ${Object.keys(toolchains).join(", ")})`);
   }
-  return { id: entry.id, name: entry.name ?? entry.id, root, specsDir: entry.specsDir, settings, features: new FeatureRepo(specs) };
+  return { id: entry.id, name: entry.name ?? entry.id, root, specsDir: entry.specsDir, settings, sources, features: new FeatureRepo(specs) };
 }
 
 /** Whether `child` is `parent` or a path under it. */

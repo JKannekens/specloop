@@ -69,7 +69,7 @@ The eval cases work as a project too:
 | Method | Path                               | What it does                                                    |
 | ------ | ---------------------------------- | --------------------------------------------------------------- |
 | GET    | `/projects`                        | Projects with their toolchain, feature count and latest run      |
-| GET    | `/projects/:project`               | Settings (defaults filled in) and the constitution's path, if any |
+| GET    | `/projects/:project`               | Settings (defaults filled in), where each came from (`sources`: `project`, `env` or `default`) and the constitution's path, if any |
 | GET    | `/projects/:project/features`      | Feature folders with counts and a `blocked` flag                 |
 | GET    | `/projects/:project/features/:id`  | Parsed spec, plan, tasks and validation issues                   |
 | POST   | `/runs`                            | `{ "project": "examples", "feature": "002-slugify", "mode": "demo" }` → `202` and the run |
@@ -130,7 +130,7 @@ Every event has `seq` (1, 2, 3, …), `at` (ms since epoch) and `type`:
 | `run-start`      | `targets` (clause IDs), `model`, `sandbox`, `limits` (`iterations`, `tokens`) |
 | `blocked`        | `issues` (why the spec can't run yet)                               |
 | `agent-start`    | `agent` (`test-agent` \| `builder`), `iteration`                    |
-| `tool`           | `agent`, `name`, `path?`, `ok` (false = denied or failed). For `run_check`: `check` and `passed` |
+| `tool`           | `agent`, `name`, `path?`, `ok`. When `ok` is false, `refused` is true if the call broke the agent's rules (a folder outside its scope, a path out of the workspace) and false if it just went wrong (a missing file, bad input). Runs recorded before `refused` existed don't have it. For `run_check`: `check` and `passed` |
 | `usage`          | `agent`, `tokens` (`input`, `output`): the run's totals so far, after each model call |
 | `agent-end`      | `agent`, `iteration`, `stop`, `turns`, `summary`                    |
 | `files`          | `stage` (`tests` \| `src`), `iteration`, `paths`: a copy was saved; fetch it from `/runs/:id/files` |
