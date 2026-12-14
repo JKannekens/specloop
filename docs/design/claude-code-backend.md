@@ -1,10 +1,10 @@
 # Design: Claude Code backend
 
-Status: phase 1 is built and tested against a fake `claude`, with no model calls. The smoke run
-on a real subscription is still to do, and only with the user's approval (see [Phase 1](#phase-1)).
-The server README documents [the backend as built](../../apps/server/README.md#claude-code-backend).
-No model calls were made while writing this document either: the only checks run were
-`claude --version`, `claude --help` and `claude auth status`, which are free.
+Status: phase 1 is built and tested against a fake `claude`. The first smoke run on a real
+subscription stopped at the start check, before the agent did anything: `--safe-mode` had dropped
+specloop's tool server. That is fixed, and the fix was checked against the real Claude Code for free
+(see [Smoke run 1](#smoke-run-1)). A second smoke run is next, with the user's approval. The server
+README documents [the backend as built](../../apps/server/README.md#claude-code-backend).
 
 ## Why
 
@@ -161,7 +161,7 @@ claude -p \
   --mcp-config "$RUN/mcp.json" --strict-mcp-config \
   --allowedTools "mcp__specloop__*" \
   --permission-mode dontAsk --permission-prompts none \
-  --safe-mode --restricted \
+  --restricted \
   --disable-slash-commands --no-session-persistence \
   --max-turns 40 \
   < prompt.md
@@ -177,23 +177,25 @@ claude -p \
 | `--allowedTools "mcp__specloop__*"` | specloop's tools run without asking. |
 | `--permission-mode dontAsk` | "Auto-denies every call that would otherwise prompt." Anything not allowed above is denied. |
 | `--permission-prompts none` | Nobody answers prompts in a run, so nothing waits for an answer. |
-| `--safe-mode` | Turns off the user's customizations: CLAUDE.md, skills, plugins, hooks, custom agents and output styles. Sign-in and permissions work as normal. |
-| `--restricted` | Ignores the user, project and local settings files, keeps file tools inside the working directories and refuses `bypassPermissions`. A second layer behind `--tools ""`. |
+| `--restricted` | Ignores the user, project and local settings files, and with them the user's hooks, plugins, MCP servers and output styles. Keeps file tools inside the working directories and refuses `bypassPermissions`. A second layer behind `--tools ""`. |
 | `--disable-slash-commands` | No skills or commands. |
 | `--no-session-persistence` | Runs aren't saved as resumable Claude Code sessions. |
 | `--max-turns 40` | The same turn limit as `runAgent`. specloop's token budget is the main limit. |
 
 `--bare` would be the obvious way to skip the user's configuration, but it can't be used here:
 "Anthropic auth is strictly ANTHROPIC_API_KEY or apiKeyHelper via --settings (OAuth and keychain
-are never read)". So `--bare` can't run on a subscription. `--safe-mode` and `--restricted` do
-the same job and keep the sign-in. Whether `--safe-mode` also drops a server passed with
-`--mcp-config` is one of the [open questions](#open-questions-for-the-smoke-run).
+are never read)". So `--bare` can't run on a subscription. `--safe-mode` keeps the sign-in, but it
+also drops the server passed with `--mcp-config`, which leaves the agent with no tools at all (the
+first smoke run found this). So specloop uses `--restricted` without `--safe-mode`, and switches
+CLAUDE.md, memory and bundled skills off in the environment instead.
 
 **Environment.** specloop starts `claude` with a minimal environment, built from an allow-list:
 `PATH`, `HOME` (Claude Code needs it to find its sign-in), `USER`, the locale, `TMPDIR`,
 `CLAUDE_CONFIG_DIR`, proxy settings and WSL's interop variables. It adds
 `DISABLE_AUTOUPDATER=1`, so a run never updates the binary it was checked against. These are left
-out on purpose, even when a caller passes them:
+out on purpose, even when a caller passes them. It also sets `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1`,
+`CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` and `CLAUDE_CODE_DISABLE_BUNDLED_SKILLS=1`, which
+`--safe-mode` would have covered. These left out:
 
 - `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` and `ANTHROPIC_BASE_URL`. The docs say "In
   non-interactive mode (`-p`), the key is always used when present", so a key left in the
@@ -219,14 +221,18 @@ permission mode, model, skills, plugins and slash commands, and where the creden
   bearer tokens and cloud providers from the environment, so here it means the subscription.
 - `apiProvider`, when reported, is `firstParty`.
 - `model` is the requested model, and `effort`, when reported, the requested effort.
-- `skills` and `plugins` are empty. Agents and slash commands aren't checked: without the Agent
-  tool and with slash commands off, they can't be used.
+- `skills` is empty, and `plugins` holds only plugins built into Claude Code itself
+  (`path: "builtin"`, `source: "…@builtin"`). Claude Code 2.1.332 loads four or five of these
+  (`cc-plugin-agents-md`, `-telemetry`, `-privacy`, `-plugin-authoring`, sometimes `-easel`) even
+  with `--safe-mode`, so they can't be switched off with a flag. They are part of the unmodified
+  binary, and a tool one of them added would show in `tools`. Any other plugin fails the check.
+- Agents and slash commands aren't checked: without the Agent tool and with slash commands off,
+  they can't be used.
 
 If anything differs, specloop kills the process and the run fails with a clear message, for
 example `claude-code start check failed: tool Bash is available`. The check catches an option
-that a Claude Code update renamed or changed, before the agent can act. The smoke run must
-confirm that `init` arrives before the first model request (see
-[open questions](#open-questions-for-the-smoke-run)).
+that a Claude Code update renamed or changed, before the agent can act. `init` arrives before the
+first model request, so a failed check costs nothing: the first smoke run proved both.
 
 ### Isolation
 
@@ -376,7 +382,8 @@ hold the queue.
   backend adds nothing of its own. With Claude Code's default prompt kept, the same role prompt,
   constitution included, would go through `--append-system-prompt-file`.
 - **Never through CLAUDE.md.** Claude Code would normally load CLAUDE.md files from the folder
-  tree and the user's home. specloop turns that off (`--safe-mode`, an empty `cwd`), so the only
+  tree and the user's home. specloop turns that off (`CLAUDE_CODE_DISABLE_CLAUDE_MDS=1`, an empty
+  `cwd`), so the only
   project rules the agents see are the ones specloop puts in the system prompt. A CLAUDE.md that
   describes the project's `src/` or `tests/` must not reach the wrong agent.
 - **One change at a time.** The eval set now runs with the constitution by default
@@ -587,15 +594,42 @@ It answers the open questions below and records how much of the 5-hour window on
 Not in phase 1: the queue pausing until the reset (phase 2), any claude-code eval beyond the
 smoke run, choosing the backend per run, and running `claude` inside an OS sandbox or container.
 
+## Smoke run 1
+
+Claude Code 2.1.332, installed natively in WSL, signed in on a Pro plan; `01-slugify` from the
+dashboard's API on Opus 5.5. The run ended `crashed` after under a second:
+`claude-code start check failed: tool mcp__specloop__write_file is missing; …; specloop's tool
+server is not loaded; plugins are loaded: cc-plugin-agents-md, …`. Claude Code had written only its
+`init` message when specloop stopped it. No reply came back, and the attempt used no turns.
+
+What it showed:
+
+- `init` lists `tools: []` and `mcp_servers: []`: `--safe-mode` drops the `--mcp-config` server.
+- Claude Code loads plugins of its own (`…@builtin`), even with `--safe-mode`.
+- `apiKeySource` is `"none"` on a subscription login, `model` is the requested model, and `init`
+  has no `effort` or `apiProvider` field.
+
+The fix was found and checked for free. Claude Code ran with specloop's real tool server and
+`HTTPS_PROXY` pointed at a closed local port (loopback exempt), so it could start and report its
+`init` but no request could reach Anthropic. After `init`, only `api_retry` messages followed.
+With `--restricted` and without `--safe-mode`, `init` lists exactly specloop's tools and the
+`specloop` server, `connected`, with no skills and no slash commands. Then specloop's own
+`ClaudeCodeLoop` ran the same way: the start check passed on the real `init`, the retries came
+through as `retry` events, and the stop signal ended the attempt. That `init` is now a test
+fixture (`packages/agents/test/fixtures/claude-code-2.1.332-init.json`).
+
+Not verified: that `CLAUDE_CODE_DISABLE_CLAUDE_MDS` keeps a CLAUDE.md out. Claude Code reads it
+while building a request, which neither `init` nor the debug log shows. In practice the working
+folder is an empty temp folder and the user has no `~/.claude/CLAUDE.md`.
+
 ## Open questions for the smoke run
 
-1. Does `system`/`init` arrive before the first model request, so the start check can stop a bad
-   setup without spending anything?
-2. With `--tools ""`, `--safe-mode` and `--restricted` together, does `init` list only the five
-   specloop tools? Does `--safe-mode` drop the `--mcp-config` server? If it does, use
-   `--restricted --setting-sources ""` without `--safe-mode`, and check that CLAUDE.md stays out.
-3. ~~What does `apiKeySource` say on a subscription login?~~ `"none"`, according to the CLI's own
-   schema (checked in the installed binary, for free). The smoke run confirms it.
+1. ~~Does `system`/`init` arrive before the first model request?~~ Yes: in smoke run 1 and behind
+   the closed proxy, `init` came first and the model requests after it.
+2. ~~Does `--safe-mode` drop the `--mcp-config` server?~~ Yes. specloop now leaves it out and uses
+   `--restricted` with environment switches (see [Smoke run 1](#smoke-run-1)).
+3. ~~What does `apiKeySource` say on a subscription login?~~ `"none"`, as the CLI's own schema
+   says; smoke run 1 confirmed it.
 4. Does `claude -p` write `rate_limit_event` messages to `stream-json`, as the SDK does?
 5. Does one model response arrive as several `assistant` lines, and does `usage` repeat across
    them?
