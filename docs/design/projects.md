@@ -201,7 +201,10 @@ Both agents get the project's constitution.
   with two rules that can be checked from the code and that neither agent followed unprompted:
   every export has a JSDoc comment (rule II, the builder) and every test file opens by quoting
   its clause (rule III, the test agent). The grader checks both (`evals/src/constitution.ts`).
-  Results: [RESULTS.md](../../evals/RESULTS.md#constitution).
+  On the 14 cases both runs finished (42 runs each), builders documented 84 of 84 exports (3
+  before) and test files quoted their clause 363 of 363 times (0 before). Pass rates, test
+  validity and mutants caught stayed at 100%, and a run cost about 17% more. Details:
+  [RESULTS.md](../../evals/RESULTS.md#constitution).
 
 Not in phase 2:
 

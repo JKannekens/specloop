@@ -4,6 +4,9 @@ Run on 2026-12-13 against specloop at `a38f17c` plus this branch, with productio
 `claude-opus-5-5`, effort `high`, up to 4 builder iterations, 3M-token budget per run.
 How the eval works and how to rerun it: [README.md](README.md).
 
+These runs are from before the agents got the project's constitution. For the runs with it
+(2026-12-14), see [Constitution](#constitution).
+
 ## Headline
 
 **All 45 runs (15 cases × 3 reps) produced code that passes every hidden reference test**, and
@@ -92,8 +95,60 @@ Ranges in brackets are 95% Wilson intervals, counting each case as one trial. Of
   every `ClaudeLLM` with the same credential setup now shares one SDK client, which coalesces the
   refresh.
 
+## Constitution
+
+Measured on 2026-12-14 for [projects phase 2](../docs/design/projects.md#phase-2), which gives
+both agents the project's constitution. The eval project now has one,
+[`.specify/memory/constitution.md`](.specify/memory/constitution.md). Two of its rules can be
+checked from the code: every export has a JSDoc comment (rule II, for the builder), and every
+test file opens by quoting its clause (rule III, for the test agent).
+
+- **Before** is the 2026-12-13 run above, without the constitution. Its system prompts are byte
+  for byte what specloop still sends to a project without one. Its saved code was re-graded for
+  the two rules, with no model calls.
+- **After** is 45 new runs with the constitution, with the same model and settings. The last three,
+  all `15-semver`, stopped partway when the API account ran out of credit. The table covers the 14
+  cases that both runs finished, 42 runs on each side.
+
+| 14 cases, 42 runs each | Before | After |
+|---|---|---|
+| Hidden reference tests all pass | 100% | 100% |
+| specloop reports PASSED | 100% | 100% |
+| False passes | 0 | 0 |
+| Test agent's tests valid | 100% | 100% |
+| Mutants caught | 100% | 100% |
+| Exports with a JSDoc comment (rule II) | 3 of 84 | **84 of 84** |
+| Test files that quote their clause (rule III) | 0 of 363 | **363 of 363** |
+| Cost per run (mean / median) | $0.20 / $0.18 | $0.23 / $0.24 |
+| Cost of all 42 runs | $8.29 | $9.72 |
+| Time per run (median) | 64 s | 78 s |
+| Tokens per run (median, in + out) | 25k | 34k |
+| Output tokens (all 42 runs) | 274k | 329k |
+| Builder iterations (mean) | 1.02 | 1.00 |
+
+- **Both agents follow the constitution once they have it.** Every export got a JSDoc comment
+  and every test file quoted its clause, in all 42 runs. Without the constitution, 3 of 84 exports
+  had one and no test file did. Rules I and IV (no dependencies, deterministic tests) held before
+  and after.
+- **Nothing else moved.** Pass rates, test validity and mutants caught stayed at 100%. The test
+  agent added no tests or assertions for the rules themselves. No builder reported a rule that
+  conflicted with the spec or plan; 23 of the 42 finish summaries say so explicitly.
+- **It costs about 17% more per run**, $0.20 to $0.23 on average. Output tokens are up 20%: the
+  comments themselves, and the builders also quote clauses in the tests they write for their own
+  checks. Input is up 12%: the constitution adds about 400 tokens to every system prompt, and
+  the longer files come back in the conversation. The median run takes 14 s longer.
+- **This set still can't show** whether a constitution helps or hurts correctness: every run
+  passed before and after. The rules measured here are about form, picked because they can be
+  checked from the code.
+
+The after run spent $10.58 in all, including $0.87 on the three `15-semver` runs that ran out of
+credit. Rerunning the same command resumes just those three. From now on the eval set runs with
+the constitution; `SPECLOOP_EVAL_CONSTITUTION=off` withholds it.
+
 ## Raw data
 
 Per-run rows, transcripts, generated code, test-agent tests and grading details are in
-`.claude/hillclimb/specloop/baseline/` (`results.jsonl`, `traces/`, `out/`). `report.html` there
-is a per-case table linking each transcript, built with the claude-api skill's report builder.
+`.claude/hillclimb/specloop/baseline/`, and for the runs with the constitution in `v1/`
+(`results.jsonl`, `traces/`, `out/`). Only `results.jsonl` and `errors.jsonl` are committed.
+`report.html` is a per-case table linking each transcript, built with the claude-api skill's
+report builder.

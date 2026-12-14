@@ -13,7 +13,7 @@ code an agent writes actually satisfies that spec, clause by clause.
 - [x] **Step 3 (core): verifier that maps test results to clauses** (`packages/core/src/results.ts`)
 - [x] **Step 4a: dashboard API** with live SSE streaming, run history, replay and a no-cost demo mode (`apps/server`, [docs](apps/server/README.md))
 - [x] **Projects, phase 1**: features and runs grouped by project, with per-project settings ([design](docs/design/projects.md), [config](apps/server/README.md#projects))
-- [x] **Projects, phase 2**: both agents get the project's Spec Kit constitution ([design](docs/design/projects.md#phase-2), [eval results](evals/RESULTS.md#constitution))
+- [x] **Projects, phase 2**: both agents get the project's Spec Kit constitution ([design](docs/design/projects.md#phase-2), [eval results](evals/RESULTS.md#constitution)). With it, eval builders documented 84 of 84 exports (3 without) and every test file quoted its clause (none without), with pass rates unchanged at 100% and about 17% more cost per run
 - [x] **Step 4b: dashboard UI**: live runs, replay, code and diffs per build, clause details (`apps/web`, [docs](apps/web/README.md))
 - [x] **Step 5: eval set and published pass rates** (`evals`, [results](evals/RESULTS.md)): 45 of 45 runs on 15 features pass every hidden reference test, at a median $0.19 and 65 s per run
 
