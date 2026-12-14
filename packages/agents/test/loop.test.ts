@@ -1,7 +1,10 @@
+import { Workspace } from "@specloop/sandbox";
 import { describe, expect, it } from "vitest";
 import {
   Budget,
   checkPassed,
+  fileTools,
+  ToolRefused,
   runAgent,
   ScriptedLLM,
   text,
@@ -59,6 +62,26 @@ describe("runAgent", () => {
       ["finish", true, "Done."],
     ]);
     expect(calls).toBe(2);
+  });
+
+  it("tells onTool whether a failed call was refused or just went wrong", async () => {
+    const guarded: Tool = { ...echo, name: "guarded", async run() { throw new ToolRefused("You can only write in: src/"); } };
+    const llm = new ScriptedLLM().on(/x/, [toolUse("guarded", {}), toolUse("echo", { fail: true }), toolUse("echo", {})], [toolUse("finish", {})]);
+    const seen: [string, boolean, boolean][] = [];
+    await runAgent({
+      llm,
+      system: "x",
+      prompt: "go",
+      tools: [echo, guarded, finish],
+      budget: new Budget(1e6),
+      events: { onTool: (name, _input, ok, _output, refused) => seen.push([name, ok, refused]) },
+    });
+    expect(seen).toEqual([
+      ["guarded", false, true],
+      ["echo", false, false],
+      ["echo", true, false],
+      ["finish", true, false],
+    ]);
   });
 
   it("does not call the model once its signal is aborted", async () => {
@@ -137,5 +160,27 @@ describe("checkPassed", () => {
     expect(checkPassed("typecheck", "typecheck: FAILED (exit 2)\nsrc/index.ts(1,1): error")).toBe(false);
     expect(checkPassed("typecheck", "typecheck: TIMED OUT\n")).toBe(false);
     expect(checkPassed("own_tests", "typecheck: PASSED\n")).toBe(false);
+  });
+});
+
+describe("fileTools", () => {
+  it("refuses calls outside the agent's folders, and only fails on ordinary mistakes", async () => {
+    const ws = await Workspace.create();
+    await ws.write("src/a.ts", "export {};");
+    const [write, read] = fileTools(ws, { read: ["src/"], write: ["src/"] });
+    const outcome = (p: Promise<string>) =>
+      p.then(
+        () => "ok",
+        (e: unknown) => (e instanceof ToolRefused ? "refused" : "failed"),
+      );
+    expect(await outcome(read!.run({ path: "src/a.ts" }))).toBe("ok");
+    expect(await outcome(read!.run({ path: "tests/a.test.ts" }))).toBe("refused");
+    expect(await outcome(read!.run({ path: "src/../../etc/passwd" }))).toBe("refused");
+    expect(await outcome(read!.run({ path: "src/missing.ts" }))).toBe("failed");
+    expect(await outcome(write!.run({ path: "tests/x.test.ts", content: "" }))).toBe("refused");
+    expect(await outcome(write!.run({ path: "src/../../x.ts", content: "" }))).toBe("refused");
+    expect(await outcome(write!.run({ path: "src/node_modules/x.js", content: "" }))).toBe("refused");
+    expect(await outcome(write!.run({ path: "src/big.ts", content: "x".repeat(300_000) }))).toBe("failed");
+    expect(await outcome(write!.run({ path: 42 } as unknown as Record<string, unknown>))).toBe("failed");
   });
 });

@@ -11,6 +11,9 @@ export interface Tool {
 
 export class ToolError extends Error {}
 
+/** The call broke the agent's rules (a folder outside its scope, a path that escapes the workspace), so it was not run. */
+export class ToolRefused extends ToolError {}
+
 /** Token budget shared by every agent in one run. */
 export class Budget {
   input = 0;
@@ -39,7 +42,8 @@ export interface AgentResult {
 
 export interface AgentEvents {
   /** After each tool call. `output` is what the model gets back. */
-  onTool?(name: string, input: Record<string, unknown>, ok: boolean, output: string): void;
+  /** `refused` is true when a failed call broke the agent's rules, rather than just going wrong. */
+  onTool?(name: string, input: Record<string, unknown>, ok: boolean, output: string, refused: boolean): void;
   onText?(text: string): void;
   /** After each model call, once its tokens are added to the budget. */
   onModelCall?(): void;
@@ -126,6 +130,7 @@ export async function runAgent(args: {
       const input = (use.input ?? {}) as Record<string, unknown>;
       let content: string;
       let isError = false;
+      let refused = false;
       if (use === cutOff) {
         content =
           "Your reply hit the output limit while writing this call, so it was not run. " +
@@ -144,10 +149,11 @@ export async function runAgent(args: {
         } catch (e) {
           content = e instanceof Error ? e.message : String(e);
           isError = true;
+          refused = e instanceof ToolRefused;
         }
       }
       toolCalls.push({ name: use.name, ok: !isError });
-      events?.onTool?.(use.name, input, !isError, content);
+      events?.onTool?.(use.name, input, !isError, content, refused);
       results.push({ type: "tool_result", tool_use_id: use.id, content, ...(isError ? { is_error: true } : {}) });
     }
     messages.push({ role: "user", content: results });

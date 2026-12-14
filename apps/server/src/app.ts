@@ -88,6 +88,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       name: p.name,
       specsDir: p.specsDir,
       settings: p.settings,
+      sources: p.sources,
       constitution: constitutionPath(p),
       features: p.features.ids().length,
     };
