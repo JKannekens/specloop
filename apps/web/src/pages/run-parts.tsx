@@ -226,6 +226,59 @@ export const fmtT = (ms: number) => {
 };
 
 /** What happened, for a run that has ended, with the next thing to do. */
+/**
+ * A run on existing code: the project's own tests at the base commit, the ones that already
+ * failed there (and so aren't checked), and what the latest build broke.
+ */
+export function ProjectSuitePanel({ view }: { view: RunView }) {
+  const p = view.project;
+  if (!p) return null;
+  const b = p.baseline;
+  const latest = [...view.builds].reverse().find((x) => x.verify);
+  const commit = p.commit ? <span className="mono">{p.commit.slice(0, 7)}</span> : "the base commit";
+  return (
+    <section className="panel pad" aria-label="The project's tests">
+      <h2 className="panel-title" style={{ marginBottom: 6 }}>
+        The project's tests
+      </h2>
+      <div className="stack" style={{ fontSize: 13, gap: 8 }}>
+        {b ? (
+          <div>
+            At {commit}: {b.passed} pass, {b.failed} fail{b.typecheck === false ? ", and the project doesn't typecheck" : ""}. Every
+            build has to keep the passing ones passing.
+          </div>
+        ) : (
+          <div className="dim">They run at {commit} before the test agent starts.</div>
+        )}
+        {b && b.failing.length > 0 && (
+          <div>
+            <div className="dim" style={{ fontSize: 12 }}>
+              Failing before the feature, so not checked (often tests that need a network or a database):
+            </div>
+            <div className="code" style={{ marginTop: 4 }}>
+              {b.failing.join("\n")}
+              {b.failed > b.failing.length ? `\n… and ${b.failed - b.failing.length} more` : ""}
+            </div>
+          </div>
+        )}
+        {latest &&
+          (latest.regressions?.length ? (
+            <div>
+              <div className="tone-bad" style={{ fontSize: 12 }}>
+                Broken by build #{latest.iteration}:
+              </div>
+              <div className="code" style={{ marginTop: 4 }}>
+                {latest.regressions.map((r) => `${r.name}\n  ${r.message}`).join("\n")}
+              </div>
+            </div>
+          ) : (
+            <div className="tone-ok">No regressions in build #{latest.iteration}.</div>
+          ))}
+      </div>
+    </section>
+  );
+}
+
 export function Outcome({ meta, view }: { meta: RunMeta; view: RunView }) {
   const verify = latestVerify(view);
   const passed = meta.result?.passed ?? verify?.passed ?? 0;

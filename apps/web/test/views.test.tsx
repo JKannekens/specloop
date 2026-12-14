@@ -280,6 +280,9 @@ describe("runs on a project's existing code", () => {
     expect(html).toContain("regression · src/math.test.ts > adds");
     expect(html).toContain("Builder Attempt 1 done · 3 turns · changes the project, not its tests");
     expect(html).not.toContain("writes src/ only");
+    expect(html).toContain("At 4fcd270 : 12 pass, 1 fail.");
+    expect(html).toContain("Failing before the feature, so not checked (often tests that need a network or a database): src/db.test.ts > connects");
+    expect(html).toContain("Broken by build #1: src/math.test.ts > adds expected -1 to be 5");
   });
 
   it("lists the project settings for runs on existing code", () => {

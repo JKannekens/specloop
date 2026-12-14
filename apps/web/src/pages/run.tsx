@@ -8,7 +8,7 @@ import { type Connection, useLoad, useNow, useRunEvents } from "../hooks.js";
 import { Link, navigate, useLocation } from "../router.js";
 import { deriveRun, isStep, latestVerify, type RunView } from "../run-model.js";
 import { ClauseDrawer } from "./clause-drawer.js";
-import { ClausesTable, Crumbs, fmtT, Outcome, Pipeline, type TimelineFilter, TimelineFilters, TimelineRow, tokensText } from "./run-parts.js";
+import { ClausesTable, Crumbs, fmtT, Outcome, Pipeline, ProjectSuitePanel, type TimelineFilter, TimelineFilters, TimelineRow, tokensText } from "./run-parts.js";
 
 export function RunPage({ id }: { id: string }) {
   const { query } = useLocation();
@@ -220,6 +220,7 @@ export function LiveView({
         <aside className="side">
           <AgentsPanel view={view} />
           <FeedbackPanel view={view} />
+          <ProjectSuitePanel view={view} />
           <IsolationPanel view={view} />
           <section className="panel pad">
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 8 }}>
@@ -453,11 +454,12 @@ export function ReplayView({
         <Stat label="Clauses" value={total ? `${passed ?? 0} / ${total}` : "–"} color={meta.state === "passed" ? "var(--green)" : total ? "var(--orange)" : undefined} />
         <Stat label="Duration" value={clock(duration, true)} />
         <Stat label="Tokens" value={num(tokenSum(meta.result?.tokens ?? full.tokens))} />
-        <Stat label="Tests passing without code" value={vacuous} color={vacuous ? "var(--yellow)" : undefined} />
+        <Stat label={full.project ? "Tests that already pass" : "Tests passing without code"} value={vacuous} color={vacuous ? "var(--yellow)" : undefined} />
         <Stat label="Refused calls" value={full.refused.length} color={full.refused.length ? "var(--orange)" : undefined} />
       </section>
 
       <Outcome meta={meta} view={full} />
+      <ProjectSuitePanel view={full} />
 
       {steps.length > 0 && (
         <section className="panel pad" aria-label="Replay controls" style={{ display: "flex", flexDirection: "column", gap: 12, padding: "16px 18px" }}>
