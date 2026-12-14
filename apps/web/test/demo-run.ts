@@ -69,6 +69,7 @@ export const demoEvents: StoredEvent[] = [
   "agent": "test-agent",
   "name": "write_file",
   "ok": false,
+  "refused": true,
   "path": "src/index.ts",
   "seq": 7
  },
@@ -143,6 +144,7 @@ export const demoEvents: StoredEvent[] = [
   "agent": "builder",
   "name": "read_file",
   "ok": false,
+  "refused": true,
   "path": "tests/US1-AS1.test.ts",
   "seq": 15
  },

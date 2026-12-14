@@ -52,6 +52,9 @@ export interface RunSettings {
   tokenBudget: number;
 }
 
+/** Where a setting's value came from: `.specloop/projects.json`, a server env var, or the package default. */
+export type SettingSource = "project" | "env" | "default";
+
 export interface ProjectSummary {
   id: string;
   name: string;
@@ -65,6 +68,8 @@ export interface ProjectDetail {
   name: string;
   specsDir: string;
   settings: RunSettings;
+  /** Missing from servers older than the dashboard. */
+  sources?: Record<keyof RunSettings, SettingSource>;
   constitution: string | null;
   features: number;
 }

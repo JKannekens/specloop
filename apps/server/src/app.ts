@@ -89,6 +89,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       name: p.name,
       specsDir: p.specsDir,
       settings: p.settings,
+      sources: p.sources,
       // The constitution both agents get, relative to the project's folder.
       constitution: findConstitution(p.root)?.path ?? null,
       features: p.features.ids().length,

@@ -1,7 +1,8 @@
 import type { Clause } from "@specloop/core";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { ApiError, OfflineError, type RunMeta, type StoredEvent } from "../src/api.js";
+import { ApiError, OfflineError, type ProjectDetail, type RunMeta, type StoredEvent } from "../src/api.js";
+import { SettingsList } from "../src/pages/projects.js";
 import { ErrorCard } from "../src/components/ui.js";
 import { versionsFor } from "../src/pages/code.js";
 import { testFileFor } from "../src/pages/clause-drawer.js";
@@ -165,5 +166,26 @@ describe("error cards", () => {
     expect(unavailable).toContain("ant auth login");
 
     expect(text(renderToStaticMarkup(<ErrorCard error={new ApiError("Run not found", 404)} />))).toContain("Not found Run not found");
+  });
+});
+
+describe("project settings", () => {
+  it("says where each setting came from", () => {
+    const p = {
+      id: "shop",
+      name: "Shop",
+      specsDir: "specs",
+      settings: { toolchain: "typescript-vitest", model: "claude-opus-5-5", effort: "xhigh", maxIterations: 6, tokenBudget: 500_000 },
+      sources: { toolchain: "default", model: "default", effort: "project", maxIterations: "project", tokenBudget: "env" },
+      constitution: null,
+      features: 2,
+    } satisfies ProjectDetail;
+    const html = text(renderToStaticMarkup(<SettingsList p={p} />));
+    expect(html).toContain("Model default claude-opus-5-5");
+    expect(html).toContain("Effort set for this project xhigh");
+    expect(html).toContain("Token budget from SPECLOOP_MAX_TOKENS 500,000");
+    // A server without `sources` still shows the values.
+    const { sources: _s, ...old } = p;
+    expect(text(renderToStaticMarkup(<SettingsList p={old} />))).toContain("Effort xhigh");
   });
 });

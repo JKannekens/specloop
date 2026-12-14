@@ -101,6 +101,7 @@ describe("projects", () => {
       name: "Other",
       specsDir: "specs",
       settings: PACKAGE_DEFAULTS,
+      sources: { toolchain: "default", model: "default", effort: "default", maxIterations: "default", tokenBudget: "default" },
       constitution: ".specify/memory/constitution.md",
       features: 1,
     });

@@ -277,7 +277,7 @@ function IsolationPanel({ view }: { view: RunView }) {
         Isolation
       </h2>
       <p className="dim" style={{ margin: "0 0 12px", fontSize: 12 }}>
-        The test agent writes only tests/, the builder only src/, and the builder can't read tests/. Tool calls that were refused or failed:
+        The test agent writes only tests/, the builder only src/, and the builder can't read tests/. Tool calls that were refused:
       </p>
       <div className="stack" style={{ fontSize: 13 }}>
         {view.refused.map((r) => (
@@ -291,6 +291,7 @@ function IsolationPanel({ view }: { view: RunView }) {
                   <span className="mono">{r.path}</span>
                 </>
               )}
+              {r.unsure && <span className="dim"> · refused or failed</span>}
             </span>
           </div>
         ))}
@@ -456,7 +457,7 @@ export function ReplayView({
           <div className="legend">
             <span><span style={{ color: "var(--purple)" }}>■</span> test agent</span>
             <span><span style={{ color: "var(--blue-text)" }}>■</span> builder</span>
-            <span><span style={{ color: "var(--orange)" }}>■</span> refused or failed</span>
+            <span><span style={{ color: "var(--orange)" }}>■</span> refused</span>
             <span><span style={{ color: "var(--yellow)" }}>■</span> warning</span>
             <span><span style={{ color: "var(--green)" }}>■</span> passed</span>
           </div>

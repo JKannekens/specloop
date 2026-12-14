@@ -93,8 +93,8 @@ describe("live view", () => {
     render(<LiveView meta={meta({ state: "running", result: undefined })} events={demoEvents.slice(0, 20)} clauses={new Map()} title="Slugify" connection="live" />);
     fireEvent.click(screen.getByRole("button", { name: /^Refused/ }));
     const timeline = within(screen.getByText("Timeline").closest("section")!);
-    const rows = timeline.getAllByText(/refused or failed/);
-    expect(rows.map((r) => r.textContent)).toEqual(["⊘ write_file src/index.ts · refused or failed", "⊘ read_file tests/US1-AS1.test.ts · refused or failed"]);
+    const rows = timeline.getAllByText(/· refused$/);
+    expect(rows.map((r) => r.textContent)).toEqual(["⊘ write_file src/index.ts · refused", "⊘ read_file tests/US1-AS1.test.ts · refused"]);
     expect(timeline.queryByText("run started · 3 target clauses")).toBeNull();
   });
 });

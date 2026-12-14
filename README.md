@@ -130,7 +130,7 @@ ignoring whitespace. Tests linked to changed clauses are stale.
 
 ```bash
 pnpm install
-pnpm test          # 137 tests across core, sandbox, agents, server and web
+pnpm test          # 141 tests across core, sandbox, agents, server and web
 pnpm typecheck
 pnpm --filter @specloop/core parse test/fixtures/url-shortener
 ```

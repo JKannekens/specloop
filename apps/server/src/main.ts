@@ -8,15 +8,17 @@ import { RunStore } from "./store.js";
 const env = process.env;
 const repoRoot = resolve(import.meta.dirname, "../../..");
 
-/** A positive whole number from the environment, or the fallback when the variable isn't set. */
-function countFromEnv(name: string, fallback: number): number {
+/** A positive whole number from the environment, or undefined when the variable isn't set. */
+function countFromEnv(name: string): number | undefined {
   const raw = env[name];
-  if (raw === undefined || raw === "") return fallback;
+  if (raw === undefined || raw === "") return undefined;
   const n = Number(raw);
   if (!Number.isInteger(n) || n < 1) throw new Error(`${name} must be a positive whole number, got "${raw}"`);
   return n;
 }
 
+const maxIterations = countFromEnv("SPECLOOP_MAX_ITERATIONS");
+const tokenBudget = countFromEnv("SPECLOOP_MAX_TOKENS");
 const projectsFile = resolve(env.SPECLOOP_PROJECTS ?? join(repoRoot, ".specloop", "projects.json"));
 const projects = new ProjectRepo(
   loadProjects({
@@ -24,11 +26,8 @@ const projects = new ProjectRepo(
     fallbackFeaturesDir: resolve(env.SPECLOOP_FEATURES_DIR ?? join(repoRoot, "examples")),
     baseDir: repoRoot,
     // Settings a project leaves out: the server's env vars, then the package defaults.
-    defaults: {
-      ...PACKAGE_DEFAULTS,
-      maxIterations: countFromEnv("SPECLOOP_MAX_ITERATIONS", PACKAGE_DEFAULTS.maxIterations),
-      tokenBudget: countFromEnv("SPECLOOP_MAX_TOKENS", PACKAGE_DEFAULTS.tokenBudget),
-    },
+    defaults: PACKAGE_DEFAULTS,
+    fromEnv: { ...(maxIterations ? { maxIterations } : {}), ...(tokenBudget ? { tokenBudget } : {}) },
   }),
 );
 const store = await RunStore.open(env.SPECLOOP_RUNS_DIR ?? join(repoRoot, ".specloop", "runs"));

@@ -28,9 +28,11 @@ describe("loadProjects", () => {
 
   it("resolves relative roots against the base folder and fills in defaults", async () => {
     await write([{ id: "shop", root: "shop", settings: { maxIterations: 6, effort: "xhigh" } }]);
-    const [p] = loadProjects({ ...opts, defaults: { ...PACKAGE_DEFAULTS, tokenBudget: 500_000 } });
+    const [p] = loadProjects({ ...opts, fromEnv: { tokenBudget: 500_000, maxIterations: 2 } });
     expect(p).toMatchObject({ id: "shop", name: "shop", root: join(dir, "shop"), specsDir: "specs" });
     expect(p!.settings).toEqual({ ...PACKAGE_DEFAULTS, tokenBudget: 500_000, maxIterations: 6, effort: "xhigh" });
+    // The project beats the environment, which beats the package default.
+    expect(p!.sources).toEqual({ toolchain: "default", model: "default", effort: "project", maxIterations: "project", tokenBudget: "env" });
   });
 
   it("serves the eval cases as a project with no extra code", async () => {

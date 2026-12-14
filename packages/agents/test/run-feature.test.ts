@@ -51,10 +51,11 @@ describe("runFeature", () => {
 
     // Isolation: neither agent could cross into the other's folder.
     const denied = events.filter((e) => e.type === "tool" && !e.ok);
-    expect(denied.map((e) => e.type === "tool" && [e.agent, e.name, e.path])).toEqual([
-      ["test-agent", "write_file", "src/index.ts"],
-      ["builder", "read_file", "tests/US1-AS1.test.ts"],
+    expect(denied.map((e) => e.type === "tool" && [e.agent, e.name, e.path, e.refused])).toEqual([
+      ["test-agent", "write_file", "src/index.ts", true],
+      ["builder", "read_file", "tests/US1-AS1.test.ts", true],
     ]);
+    expect(events.filter((e) => e.type === "tool" && e.ok).every((e) => !("refused" in e))).toBe(true);
 
     // The builder's prompts never contain hidden test source.
     const builderCalls = llm.calls.filter((c) => /^You are the builder/.test(c.system));

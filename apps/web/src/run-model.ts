@@ -74,7 +74,8 @@ export interface RunView {
   active?: { agent: AgentName; iteration: number };
   tokens: { input: number; output: number };
   /** Tool calls that returned an error: denied by the agent's sandbox rules, or failed. */
-  refused: { seq: number; agent: AgentName; name: string; path?: string }[];
+  /** Calls that broke the agent's rules. `unsure`: recorded before events said refused or failed. */
+  refused: { seq: number; agent: AgentName; name: string; path?: string; unsure?: boolean }[];
   end?: { status: string; iterations: number; tokens: { input: number; output: number } };
   clauses: ClauseRow[];
   /** What the builder was told after the latest failing verify: clause results only, never test source. */
@@ -86,7 +87,8 @@ const last = <T>(xs: T[]): T | undefined => xs[xs.length - 1];
 
 function toolText(e: Extract<StoredEvent, { type: "tool" }>): string {
   const target = e.path ? ` ${e.path}` : "";
-  if (!e.ok) return `⊘ ${e.name}${target} · refused or failed`;
+  if (!e.ok && e.refused === false) return `✗ ${e.name}${target} · failed`;
+  if (!e.ok) return `⊘ ${e.name}${target} · ${e.refused ? "refused" : "refused or failed"}`;
   if (e.name === "run_check" && e.check) return `run_check ${e.check} · ${e.passed ? "passed" : "failed"}`;
   return `${e.name}${target}`;
 }
@@ -161,10 +163,12 @@ export function deriveRun(events: readonly StoredEvent[]): RunView {
       case "tool": {
         const round = e.agent === "test-agent" ? last(v.tests) : last(v.builds);
         if (round) round.lastTool = { name: e.name, ...(e.path ? { path: e.path } : {}) };
-        if (!e.ok) v.refused.push({ seq: e.seq, agent: e.agent, name: e.name, ...(e.path ? { path: e.path } : {}) });
+        // Old runs don't say whether a failed call was refused, so those count as refused.
+        const refused = !e.ok && e.refused !== false;
+        if (refused) v.refused.push({ seq: e.seq, agent: e.agent, name: e.name, ...(e.path ? { path: e.path } : {}), ...(e.refused ? {} : { unsure: true }) });
         if (e.name === "run_check" && e.check && e.passed !== undefined) last(v.builds)?.checks.push({ check: e.check, passed: e.passed });
-        const failedCheck = e.name === "run_check" && e.passed === false;
-        if (isStep(e)) add(e, e.agent, toolText(e), !e.ok ? "bad" : failedCheck ? "warn" : "", e.ok ? "other" : "refused");
+        const failed = (!e.ok && !refused) || (e.name === "run_check" && e.passed === false);
+        if (isStep(e)) add(e, e.agent, toolText(e), refused ? "bad" : failed ? "warn" : "", refused ? "refused" : "other");
         break;
       }
       case "usage":
