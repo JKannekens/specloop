@@ -64,7 +64,8 @@ out({
   apiKeySource: process.env.ANTHROPIC_API_KEY ? "ANTHROPIC_API_KEY" : "none",
   apiProvider: "firstParty",
   skills: [],
-  plugins: [],
+  // Claude Code 2.1.332 always loads some plugins of its own.
+  plugins: [{ name: "cc-plugin-telemetry", path: "builtin", source: "cc-plugin-telemetry@builtin" }],
   slash_commands: [],
   claude_code_version: scenario.version ?? "2.1.330",
   ...scenario.init,

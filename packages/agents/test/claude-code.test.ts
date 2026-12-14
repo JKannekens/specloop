@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readFileSync } from "node:fs";
@@ -27,6 +27,9 @@ let dir: string;
 
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), "specloop-cc-test-"));
+});
+afterEach(async () => {
+  await rm(dir, { recursive: true, force: true });
 });
 
 /** A ClaudeCodeLoop that runs the fake CLI with the given scenario. */
@@ -139,8 +142,14 @@ describe("ClaudeCodeLoop", () => {
     expect(value("--effort")).toBe("high");
     expect(value("--max-turns")).toBe("7");
     expect(value("--output-format")).toBe("stream-json");
-    for (const f of ["--strict-mcp-config", "--safe-mode", "--restricted", "--disable-slash-commands", "--no-session-persistence", "--verbose"]) {
+    for (const f of ["--strict-mcp-config", "--restricted", "--disable-slash-commands", "--no-session-persistence", "--verbose"]) {
       expect(args).toContain(f);
+    }
+    // --safe-mode also drops the --mcp-config server: the first smoke run had no tools at all.
+    expect(args).not.toContain("--safe-mode");
+    const { env } = (await recorded())[0]!;
+    for (const k of ["CLAUDE_CODE_DISABLE_CLAUDE_MDS", "CLAUDE_CODE_DISABLE_AUTO_MEMORY", "CLAUDE_CODE_DISABLE_BUNDLED_SKILLS"]) {
+      expect(env).toContain(k);
     }
     // An empty folder of its own, not the agent's workspace.
     expect(cwd).not.toBe(ws.root);
@@ -317,11 +326,31 @@ describe("startCheckProblems", () => {
     model: "claude-opus-5-5",
     effort: "high",
     skills: [],
-    plugins: [],
+    plugins: [{ name: "cc-plugin-privacy", path: "builtin", source: "cc-plugin-privacy@builtin" }],
   };
 
   it("passes a session that is exactly what specloop asked for", () => {
     expect(startCheckProblems(good, expected)).toEqual([]);
+  });
+
+  describe("on what Claude Code 2.1.332 really reports", () => {
+    // Recorded with specloop's flags and a dead HTTPS proxy, so no request reached Anthropic.
+    const real = JSON.parse(readFileSync(join(import.meta.dirname, "fixtures/claude-code-2.1.332-init.json"), "utf8")) as Record<string, unknown>;
+    const asked = { tools: real.tools as string[], model: "claude-haiku-5-5", effort: "low" };
+
+    it("passes it, built-in plugins included", () => {
+      expect(startCheckProblems(real, asked)).toEqual([]);
+    });
+
+    it("stops the session the first smoke run got, where --safe-mode dropped the tool server", () => {
+      expect(startCheckProblems({ ...real, tools: [], mcp_servers: [] }, asked)).toEqual([
+        "tool mcp__specloop__finish is missing",
+        "tool mcp__specloop__list_files is missing",
+        "tool mcp__specloop__read_file is missing",
+        "tool mcp__specloop__write_file is missing",
+        "specloop's tool server is not loaded",
+      ]);
+    });
   });
 
   it("names everything that differs", () => {
@@ -336,7 +365,7 @@ describe("startCheckProblems", () => {
           apiProvider: "bedrock",
           model: "claude-sonnet-5-5",
           effort: "low",
-          plugins: [{ name: "some-plugin" }],
+          plugins: [...good.plugins, { name: "some-plugin", path: "/home/me/plugins/some-plugin", source: "some-plugin@builtin" }],
         },
         expected,
       ),

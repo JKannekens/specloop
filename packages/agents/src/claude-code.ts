@@ -61,6 +61,11 @@ export function claudeCodeEnv(extra: Record<string, string> = {}): Record<string
   for (const [k, v] of Object.entries(extra)) if (!DROPPED_ENV.test(k)) env[k] = v;
   // A run must not update the binary it was checked against.
   env.DISABLE_AUTOUPDATER = "1";
+  // Keep CLAUDE.md files, auto memory and Claude Code's bundled skills out of the agent's context.
+  // The working folder is empty anyway, but a CLAUDE.md in ~/.claude would otherwise load.
+  env.CLAUDE_CODE_DISABLE_CLAUDE_MDS = "1";
+  env.CLAUDE_CODE_DISABLE_AUTO_MEMORY = "1";
+  env.CLAUDE_CODE_DISABLE_BUNDLED_SKILLS = "1";
   return env;
 }
 
@@ -79,8 +84,9 @@ export function claudeCodeArgs(o: { model: string; effort: string; systemFile: s
     "--allowedTools", `mcp__${TOOL_SERVER_NAME}__*`,
     "--permission-mode", "dontAsk",
     "--permission-prompts", "none",
-    // Leave out the user's own Claude Code setup: CLAUDE.md, skills, plugins, hooks, settings files.
-    "--safe-mode",
+    // Leave out the user's own settings files, and with them their hooks, plugins and MCP servers.
+    // Not --safe-mode: it also drops the --mcp-config server, so the agent would have no tools.
+    // CLAUDE.md, memory and bundled skills are switched off in the environment (claudeCodeEnv).
     "--restricted",
     "--disable-slash-commands",
     "--no-session-persistence",
@@ -89,6 +95,10 @@ export function claudeCodeArgs(o: { model: string; effort: string; systemFile: s
 }
 
 type Json = Record<string, unknown>;
+const isBuiltinPlugin = (p: unknown): boolean => {
+  const { path, source } = obj(p);
+  return path === "builtin" && typeof source === "string" && source.endsWith("@builtin");
+};
 const obj = (v: unknown): Json => (v && typeof v === "object" && !Array.isArray(v) ? (v as Json) : {});
 const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? v : 0);
 const strs = (v: unknown): string[] => (Array.isArray(v) ? v.map((x) => (typeof x === "string" ? x : String(obj(x).name ?? x))) : []);
@@ -117,10 +127,14 @@ export function startCheckProblems(init: Json, expected: { tools: string[]; mode
   if (init.apiProvider !== undefined && init.apiProvider !== "firstParty") problems.push(`API provider is ${String(init.apiProvider)}`);
   if (init.model !== expected.model) problems.push(`model is ${String(init.model)}, not ${expected.model}`);
   if (typeof init.effort === "string" && init.effort !== expected.effort) problems.push(`effort is ${init.effort}, not ${expected.effort}`);
-  for (const key of ["plugins", "skills"] as const) {
-    const loaded = strs(init[key]);
-    if (loaded.length) problems.push(`${key} are loaded: ${loaded.join(", ")}`);
-  }
+  // Plugins built into Claude Code itself (`path: "builtin"`, `source: "…@builtin"`) load even in
+  // --safe-mode, and which ones depends on the version and the account. They are part of the
+  // unmodified binary, and a tool one added would show in `tools` above. Any other plugin is the
+  // user's own.
+  const plugins = (Array.isArray(init.plugins) ? init.plugins : []).filter((p) => !isBuiltinPlugin(p));
+  if (plugins.length) problems.push(`plugins are loaded: ${strs(plugins).join(", ")}`);
+  const skills = strs(init.skills);
+  if (skills.length) problems.push(`skills are loaded: ${skills.join(", ")}`);
   return problems;
 }
 

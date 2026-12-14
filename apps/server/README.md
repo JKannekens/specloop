@@ -59,7 +59,10 @@ While a run goes:
 - API keys and provider variables (`ANTHROPIC_*`, `CLAUDE_CODE_USE_*`, `CLAUDE_CODE_OAUTH_TOKEN`)
   are never passed to Claude Code, so it can't fall back to API credit.
 - Its first message lists its tools, MCP servers, permission mode, credentials and model. If any
-  of them isn't what specloop asked for, the run stops with `claude-code start check failed: …`.
+  of them isn't what specloop asked for, the run stops with `claude-code start check failed: …`,
+  before the model is asked anything. Plugins built into Claude Code itself are expected; any other
+  plugin, skill or MCP server stops the run.
+- Your settings files, hooks, CLAUDE.md files and memory stay out of the agents' sessions.
 - The project's token budget counts every model call, as on the API backend.
 - The subscription's 5-hour and weekly limits are shared with your other Claude use. At the limit
   the run ends as `rate-limited`, with the reset time in its events. It doesn't wait for the reset
