@@ -1,9 +1,10 @@
 # Design: Claude Code backend
 
-Status: phase 1 is built. On a real Pro subscription, `01-slugify` passed all three clauses in one
-build, in 41 seconds ([Smoke run 2](#smoke-run-2)). The first smoke run had stopped at the start
-check, before the agent did anything, because `--safe-mode` dropped specloop's tool server
-([Smoke run 1](#smoke-run-1)). Phase 2 is next. The server README documents
+Status: phases 1 and 2 are built. On a real Pro subscription, `01-slugify` passed all three
+clauses in one build, in 41 seconds ([Smoke run 2](#smoke-run-2)). The first smoke run had stopped
+at the start check, before the agent did anything, because `--safe-mode` dropped specloop's tool
+server ([Smoke run 1](#smoke-run-1)). [Phase 2](#phase-2) added the queue pause and the eval
+option; no claude-code eval has run yet. The server README documents
 [the backend as built](../../apps/server/README.md#claude-code-backend).
 
 ## Why
@@ -423,7 +424,9 @@ What specloop does:
 - **Show it.** The dashboard shows `plan-usage` events, for example "5-hour limit 80% used, resets
   15:00", and a `retry` event while Claude Code retries a rate-limited request.
 - **Pause the queue (phase 2).** The limit is per account, so after a `rate-limited` run the
-  server keeps the remaining queued runs waiting until the reset time.
+  server keeps the remaining queued claude-code runs waiting until a minute after the reset time,
+  then starts them. API and demo runs go on. The dashboard shows the wait on each held run, with a
+  **Start now** button (`POST /queue/resume`).
 
 **The eval set.** On the `api` backend the full set is 45 runs. Without the constitution that was
 about 1.26M tokens (308k of them output), $9.33 at list prices and 16 minutes at 4 runs in
@@ -674,6 +677,36 @@ What else it showed:
    figure. specloop counts it once and takes output tokens from the `result`.
 6. ~~Does `--system-prompt-file` work with a subscription login?~~ Yes. Both agents followed
    specloop's own prompts.
-7. Still open: when a response hits its output limit in the middle of a `write_file` call, does
-   Claude Code still send the cut-off call? `runAgent` refuses such calls today. No response came
-   near the limit in smoke run 2.
+7. ~~When a response hits its output limit in the middle of a `write_file` call, does Claude Code
+   still send the cut-off call?~~ No. From the 2.1.332 binary's own text (checked for free, not
+   seen in a run): Claude Code marks the response `toolCallCutAtOutputLimit` and tells the model
+   "The cut fell inside a tool call, so that call did not run and nothing of it was kept. Make the
+   call again in a shorter response: split long content across several smaller tool calls." That
+   matches `runAgent`, which refuses such calls.
+
+## Phase 2
+
+Built, and tested for free:
+
+- **The queue pause** (`apps/server/src/runner.ts`). `runFeature` returns `resetsAt` with a
+  `rate-limited` run. The server records it on the run, holds the queued claude-code runs
+  (`waitingUntil`) until a minute after it, and starts them by itself then. `GET /queue` and
+  `POST /queue/resume`; the run stream sends `meta` events, so an open run page sees a run start
+  or stop waiting. A restart forgets the pause: the next claude-code run would meet the limit at
+  once, at no cost, and pause the queue again.
+- **`--backend claude-code` for the eval runner.** `RecordingLoop` (`evals/src/record.ts`) keeps
+  the same record as `RecordingLLM`: one call record per agent attempt, with its usage split by
+  cache and the models that served it (`usageDetail` and `models` on Claude Code's results), and
+  a trace built from each attempt's prompt, text and tool calls. The runner refuses `baseline` and
+  the scripted models with this backend, runs one case at a time, checks Claude Code for free
+  before starting, and stops at the first case that meets the plan's limit. That case lands in
+  `errors.jsonl` as `rate_limited`, so a resume re-runs it. The summary says when a variant ran on
+  Claude Code, since its costs are list-price equivalents with 1-hour cache writes priced as
+  5-minute ones. The eval self-test runs a case through the real `ClaudeCodeLoop` with the fake
+  CLI: the oracle scores `ref_pass` 1, and a limit becomes a `rate_limited` error.
+- **The harness gate.** These are harness files, so `run-eval.mjs` refuses to run until a human
+  reviews the change and passes `--approve-harness` once. (`pnpm-lock.yaml`, changed in phase 1,
+  had already tripped it.)
+
+Not done: a claude-code eval run. It needs the harness approval and the user's go-ahead, and it
+uses plan usage.
