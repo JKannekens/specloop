@@ -40,6 +40,17 @@ export interface RunnerConfig {
    * on a server other people can reach. Default false.
    */
   loopbackOnly?: boolean;
+  /**
+   * How long after the plan's limit resets the held claude-code runs start, so the first one
+   * doesn't arrive a moment early. Default one minute.
+   */
+  resumeMarginMs?: number;
+}
+
+/** What the queue is waiting for, if anything. */
+export interface QueueStatus {
+  /** Queued claude-code runs wait until this time (epoch ms): the plan's limit resets then. */
+  pausedUntil?: number;
 }
 
 /** Why the claude-code backend is refused on a server that listens beyond loopback. */
@@ -70,6 +81,12 @@ export class RunManager {
   private active: Promise<void> | undefined;
   /** Runs that can still be stopped: queued or running. */
   private readonly stoppable = new Map<string, AbortController>();
+  /**
+   * After a claude-code run hits the plan's limit, the other claude-code runs wait until it resets:
+   * the limit is per account, so they would stop at once too. API and demo runs go on.
+   */
+  private pausedUntil: number | undefined;
+  private resumeTimer: NodeJS.Timeout | undefined;
 
   constructor(
     private readonly store: RunStore,
@@ -106,6 +123,7 @@ export class RunManager {
       mode,
       model: loop.model,
       ...(mode === "claude" ? { backend: loop.backend } : {}),
+      ...(claudeCode && this.paused() ? { waitingUntil: this.pausedUntil! } : {}),
       limits: { iterations: project.settings.maxIterations, tokens: project.settings.tokenBudget },
       constitution: constitution?.path ?? null,
       state: "queued",
@@ -133,9 +151,55 @@ export class RunManager {
     await this.store.update(id, { state: "stopped", endedAt: Date.now() });
   }
 
-  /** Resolves when the queue is empty. */
+  /** Resolves when no run is running and none can start now (held runs may still be queued). */
   async idle(): Promise<void> {
     while (this.active) await this.active;
+  }
+
+  queueStatus(): QueueStatus {
+    return this.paused() ? { pausedUntil: this.pausedUntil! } : {};
+  }
+
+  /** Ends the pause now: the held claude-code runs start in turn, whether or not the limit has reset. */
+  async resume(): Promise<QueueStatus> {
+    this.pausedUntil = undefined;
+    clearTimeout(this.resumeTimer);
+    this.resumeTimer = undefined;
+    for (const q of this.queue) {
+      if (q.meta.waitingUntil !== undefined) await this.store.update(q.meta.id, { waitingUntil: undefined });
+    }
+    void this.pump();
+    return this.queueStatus();
+  }
+
+  private paused(): boolean {
+    return this.pausedUntil !== undefined && Date.now() < this.pausedUntil;
+  }
+
+  /** Holds the queued claude-code runs until `until`, and starts them then. */
+  private async pause(until: number): Promise<void> {
+    if (until <= Date.now()) return;
+    this.pausedUntil = Math.max(this.pausedUntil ?? 0, until);
+    this.armResumeTimer();
+    for (const q of this.queue) {
+      if (q.loop.backend === "claude-code") await this.store.update(q.meta.id, { waitingUntil: this.pausedUntil });
+    }
+  }
+
+  private armResumeTimer(): void {
+    clearTimeout(this.resumeTimer);
+    if (this.pausedUntil === undefined) return;
+    // setTimeout can't wait longer than about 24.8 days; a weekly limit stays well inside that,
+    // and an early wake-up just waits again.
+    const wait = Math.min(Math.max(0, this.pausedUntil - Date.now()), 2 ** 31 - 1);
+    this.resumeTimer = setTimeout(() => void (this.paused() ? this.armResumeTimer() : this.resume()), wait);
+    this.resumeTimer.unref?.();
+  }
+
+  /** The first queued run that may start now. While paused, claude-code runs wait. */
+  private next(): QueuedRun | undefined {
+    const i = this.queue.findIndex((q) => !(q.loop.backend === "claude-code" && this.paused()));
+    return i < 0 ? undefined : this.queue.splice(i, 1)[0];
   }
 
   private llmFor(mode: RunMode, project: Project, feature: Feature): LLM {
@@ -157,7 +221,7 @@ export class RunManager {
   private pump(): Promise<void> {
     if (this.active) return this.active;
     this.active = (async () => {
-      for (let next = this.queue.shift(); next; next = this.queue.shift()) await this.execute(next);
+      for (let next = this.next(); next; next = this.next()) await this.execute(next);
     })().finally(() => {
       this.active = undefined;
     });
@@ -173,7 +237,7 @@ export class RunManager {
       await this.store.update(id, { state: "stopped", endedAt: Date.now() });
       return;
     }
-    await this.store.update(id, { state: "running", startedAt: Date.now() });
+    await this.store.update(id, { state: "running", startedAt: Date.now(), waitingUntil: undefined });
     try {
       const result = await runFeature({
         loop,
@@ -200,7 +264,11 @@ export class RunManager {
           vacuous: result.vacuous,
           tokens: result.tokens,
         },
+        ...(result.resetsAt ? { resetsAt: result.resetsAt } : {}),
       });
+      if (result.status === "rate-limited" && meta.backend === "claude-code" && result.resetsAt) {
+        await this.pause(result.resetsAt + (this.config.resumeMarginMs ?? 60_000));
+      }
     } catch (e) {
       await this.store.flush(id);
       await this.store.update(id, {

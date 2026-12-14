@@ -2,7 +2,7 @@ import { cp, mkdtemp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/pr
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FastifyInstance } from "fastify";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { demoFiles, slugifyDemo, type LLM, type ScriptedLLM } from "@specloop/agents";
 import { buildApp } from "../src/app.js";
 import { loadProjects, PACKAGE_DEFAULTS, ProjectRepo, type Project, type RunSettings } from "../src/projects.js";
@@ -23,7 +23,7 @@ let app: FastifyInstance;
  */
 async function setup(
   delayMs = 0,
-  opts: { examples?: Partial<RunSettings> } & Pick<RunnerConfig, "makeLLM" | "claude" | "loopbackOnly"> = {},
+  opts: { examples?: Partial<RunSettings> } & Pick<RunnerConfig, "makeLLM" | "claude" | "loopbackOnly" | "resumeMarginMs"> = {},
 ) {
   const other = join(dir, "other");
   await cp(join(examples, "002-slugify"), join(other, "specs", "001-copy"), { recursive: true });
@@ -48,6 +48,7 @@ async function setup(
     ...(opts.makeLLM ? { makeLLM: opts.makeLLM } : {}),
     ...(opts.claude ? { claude: opts.claude } : {}),
     loopbackOnly: opts.loopbackOnly ?? true,
+    ...(opts.resumeMarginMs !== undefined ? { resumeMarginMs: opts.resumeMarginMs } : {}),
   });
   app = buildApp({ store, runs, projects, webOrigin: "http://localhost:5173", heartbeatMs: 50 });
 }
@@ -384,6 +385,52 @@ describe("runs", () => {
       expect(store.get(meta.id)).toMatchObject({ state: "passed", backend: "claude-code" });
       const events = (await app.inject(`/runs/${meta.id}/events`)).json<StoredEvent[]>();
       expect(events[0]).toMatchObject({ type: "run-start", backend: "claude-code", model: "claude-sonnet-5-5" });
+    });
+
+    /** A scenario whose every attempt meets the plan's limit at once. */
+    const limited = (resetsAtSeconds: number) => ({
+      steps: [
+        { raw: { type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: resetsAtSeconds, rateLimitType: "five_hour" } } },
+        { hang: true },
+      ],
+    });
+
+    it("holds the other claude-code runs until the plan's limit resets, and lets demo runs through", async () => {
+      const resetsAt = Math.floor(Date.now() / 1000) + 3600;
+      await setup(0, { examples: { backend: "claude-code" }, claude: await fake(limited(resetsAt)) });
+      expect((await app.inject("/queue")).json()).toEqual({});
+      const first = (await claudeRun()).json<RunMeta>();
+      await runs.idle();
+      expect(store.get(first.id)).toMatchObject({ state: "rate-limited", resetsAt: resetsAt * 1000 });
+      // A minute after the reset, so the first run doesn't arrive a moment early.
+      const pausedUntil = resetsAt * 1000 + 60_000;
+      expect((await app.inject("/queue")).json()).toEqual({ pausedUntil });
+
+      const held = (await claudeRun()).json<RunMeta>();
+      expect(held).toMatchObject({ state: "queued", waitingUntil: pausedUntil });
+      const demo = (await demoRun()).json<RunMeta>();
+      await runs.idle();
+      expect(store.get(demo.id)!.state).toBe("passed");
+      expect(store.get(held.id)).toMatchObject({ state: "queued", waitingUntil: pausedUntil });
+
+      // Resuming early starts it; here it meets the limit again and pauses the queue again.
+      expect((await app.inject({ method: "POST", url: "/queue/resume" })).json()).toEqual({});
+      expect(store.get(held.id)!.waitingUntil).toBeUndefined();
+      await runs.idle();
+      expect(store.get(held.id)!.state).toBe("rate-limited");
+      expect(runs.queueStatus()).toEqual({ pausedUntil });
+    });
+
+    it("starts the held runs by itself once the limit has reset", async () => {
+      const resetsAt = Math.ceil(Date.now() / 1000) + 1;
+      await setup(0, { examples: { backend: "claude-code" }, claude: await fake(limited(resetsAt)), resumeMarginMs: 0 });
+      await claudeRun();
+      await runs.idle();
+      const held = (await claudeRun()).json<RunMeta>();
+      expect(held.waitingUntil).toBe(resetsAt * 1000);
+      await vi.waitFor(() => expect(store.get(held.id)!.state).toBe("rate-limited"), { timeout: 8_000, interval: 100 });
+      // The second run met a limit that had already reset, so nothing waits now.
+      expect(runs.queueStatus()).toEqual({});
     });
 
     it("checks Claude Code before queueing, for free", async () => {

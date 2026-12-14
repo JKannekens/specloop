@@ -1,4 +1,4 @@
-import type { Block, LLM, LLMRequest, LLMResponse } from "@specloop/agents";
+import type { AgentEvents, AgentLoop, AgentResult, AgentRunArgs, Backend, Block, LLM, LLMRequest, LLMResponse } from "@specloop/agents";
 
 export type AgentKind = "test-agent" | "builder";
 
@@ -93,7 +93,7 @@ export class RecordingLLM implements LLM {
     if (Date.now() >= this.deadline) {
       throw new RunError("Case deadline passed; no further model calls", "timeout", this.usage(), this.servedModel());
     }
-    const agent: AgentKind = /^You are the test author/.test(req.system) ? "test-agent" : "builder";
+    const agent = agentOf(req.system);
     const t0 = Date.now();
     const res = await this.inner.complete(req);
     this.calls.push({
@@ -139,6 +139,11 @@ export class RecordingLLM implements LLM {
     return this.calls.at(-1)?.stop_reason ?? null;
   }
 
+  /** How many model responses the run took. */
+  modelCalls(): number {
+    return this.calls.length;
+  }
+
   /** All agent conversations, in order, as report turns. */
   transcript(): Turn[] {
     const turns: Turn[] = [];
@@ -148,6 +153,89 @@ export class RecordingLLM implements LLM {
       if (conv.last) pushMessage(turns, "assistant", conv.last);
     }
     return turns;
+  }
+}
+
+const agentOf = (system: string): AgentKind => (/^You are the test author/.test(system) ? "test-agent" : "builder");
+
+/**
+ * The same record for the claude-code backend, where Claude Code runs each agent's loop and
+ * specloop sees attempts rather than model calls: one call record per agent attempt, with its usage
+ * split by cache and the models that served it, as Claude Code's result reports them, and a trace
+ * built from the attempt's prompt, its text and its tool calls.
+ */
+export class RecordingLoop implements AgentLoop {
+  readonly backend: Backend;
+  readonly model: string;
+  readonly calls: CallRecord[] = [];
+  private readonly turns: Turn[] = [];
+  private responses = 0;
+
+  constructor(
+    private readonly inner: AgentLoop,
+    private readonly deadline = Infinity,
+  ) {
+    this.backend = inner.backend;
+    this.model = inner.model;
+  }
+
+  async run(args: AgentRunArgs): Promise<AgentResult> {
+    if (Date.now() >= this.deadline) {
+      throw new RunError("Case deadline passed; no further agent attempts", "timeout", this.usage(), this.servedModel());
+    }
+    const agent = agentOf(args.system);
+    this.turns.push({ role: "system", content: args.system }, { role: "user", content: args.prompt });
+    const events: AgentEvents = {
+      ...args.events,
+      onText: (text) => {
+        this.turns.push({ role: "assistant", content: text });
+        args.events?.onText?.(text);
+      },
+      onTool: (name, input, ok, output, refused) => {
+        this.turns.push(
+          { role: "tool_call", name, content: JSON.stringify(input, null, 2) },
+          { role: "tool_result", content: (ok ? "" : "[error] ") + output },
+        );
+        args.events?.onTool?.(name, input, ok, output, refused);
+      },
+    };
+    const t0 = Date.now();
+    const r = await this.inner.run({ ...args, events });
+    this.responses += r.turns;
+    this.calls.push({
+      agent,
+      ms: Date.now() - t0,
+      stop_reason: r.stop,
+      usage: r.usageDetail ?? zeroUsage(),
+      ...(r.models?.length ? { model: r.models.join(",") } : {}),
+    });
+    return r;
+  }
+
+  usage(agent?: AgentKind): ApiUsage {
+    return this.calls.filter((c) => !agent || c.agent === agent).reduce((t, c) => addUsage(t, c.usage), zeroUsage());
+  }
+
+  servedModels(): string[] {
+    return [...new Set(this.calls.flatMap((c) => (c.model ? c.model.split(",") : [])))];
+  }
+
+  servedModel(): string | undefined {
+    const models = this.servedModels();
+    return models.length === 1 ? models[0] : models.length ? models.join(",") : undefined;
+  }
+
+  lastStopReason(): string | null {
+    return this.calls.at(-1)?.stop_reason ?? null;
+  }
+
+  /** How many model responses the run took, as Claude Code counted them. */
+  modelCalls(): number {
+    return this.responses;
+  }
+
+  transcript(): Turn[] {
+    return [...this.turns];
   }
 }
 

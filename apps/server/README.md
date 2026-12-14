@@ -66,8 +66,12 @@ While a run goes:
 - The project's token budget counts every model call, as on the API backend.
 - The subscription's 5-hour and weekly limits are shared with your other Claude use. At the limit,
   or as soon as Claude Code says usage credits would pay for the run, the run ends as
-  `rate-limited`, with the reset time in its events. It doesn't wait for the reset or spend
-  credits.
+  `rate-limited`, with the reset time in `resetsAt` and its events. It doesn't wait for the reset
+  or spend credits.
+- The limit is per account, so after a `rate-limited` run the other queued claude-code runs wait
+  until a minute after the reset, with `waitingUntil` set, and then start by themselves. API and
+  demo runs go on meanwhile. `POST /queue/resume` (or **Start now** on a waiting run in the
+  dashboard) starts them sooner. A restart forgets the pause.
 - On a Pro plan, one run of the easy `01-slugify` eval case used about one percentage point of the
   5-hour window.
 
@@ -143,6 +147,8 @@ The eval cases work as a project too:
 | POST   | `/runs/:id/stop`                   | Stop a queued or running run → `202` and the run. `409` if it has already ended |
 | GET    | `/runs/:id/files`                  | The run's saved files: `[{ stage, iteration, files }]`           |
 | GET    | `/runs/:id/files/:stage/:iteration/*` | One saved file as plain text, e.g. `/runs/:id/files/src/2/src/index.ts` |
+| GET    | `/queue`                           | `{ "pausedUntil": <ms> }` while claude-code runs wait for the plan's limit to reset, else `{}` |
+| POST   | `/queue/resume`                    | Start the waiting claude-code runs now, without waiting for the reset |
 
 Responses never include a project's folder path. Runs from every project execute one at a time.
 Later ones wait with `state: "queued"`.
@@ -155,7 +161,9 @@ A run's `state` is `queued`, then `running`, then one of:
 - `interrupted` (the server stopped mid-run) or `crashed` (the error is in `error`)
 
 `backend` says which loop ran the agents (`api` or `claude-code`). Demo runs and runs from before
-there was a choice don't have it.
+there was a choice don't have it. A `rate-limited` run has `resetsAt` (ms) when Claude Code said when
+the limit resets, and a queued run held back by the limit has `waitingUntil` (see
+[Claude Code backend](#claude-code-backend)).
 
 `limits` holds the run's build limit and token budget (`{ iterations, tokens }`), taken from its
 project's settings when the run is created. `constitution` is the path of the constitution both agents
@@ -183,8 +191,9 @@ source.addEventListener("run-event", (m) => handle(JSON.parse(m.data)));
 source.addEventListener("end", (m) => { setRun(JSON.parse(m.data)); source.close(); });
 ```
 
-You get past events first, then live ones. When the run finishes, an `end` event carries the
-final run object and the server closes the stream. Each event's SSE `id` is its `seq`, so a
+You get past events first, then live ones. A `meta` event carries the run object when it changes
+before the end, for example when a queued run starts or stops waiting for the plan's limit. When
+the run finishes, an `end` event carries the final run object and the server closes the stream. Each event's SSE `id` is its `seq`, so a
 reconnecting `EventSource` resumes where it stopped. A comment line goes out every 15 seconds
 to keep proxies from dropping the connection.
 

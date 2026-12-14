@@ -49,6 +49,13 @@ export interface RunMeta {
     tokens: { input: number; output: number };
   };
   error?: string;
+  /** When the run ended rate-limited: when the Claude plan's limit resets, in epoch ms, if known. */
+  resetsAt?: number;
+  /**
+   * A queued claude-code run held back because an earlier run hit the plan's limit: it starts at
+   * this time (epoch ms) at the earliest, unless the queue is resumed sooner.
+   */
+  waitingUntil?: number;
   eventCount: number;
 }
 

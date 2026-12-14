@@ -11,6 +11,7 @@ import {
   type AgentRunArgs,
   type AgentStop,
   type PlanUsageInfo,
+  type UsageDetail,
 } from "./loop.js";
 import { TOOL_SERVER_NAME, ToolServer } from "./tool-server.js";
 
@@ -274,6 +275,9 @@ export class ClaudeCodeLoop implements AgentLoop {
       let listPriceUsd: number | undefined;
       // Usage counted per model response. Claude Code can write one response as several lines.
       const counted = new Map<string, { input: number; output: number }>();
+      // The same, split by cache, and the models that answered: for callers that price a run.
+      const details = new Map<string, UsageDetail>();
+      const served = new Set<string>();
       const total = { input: 0, output: 0 };
       const addUsage = (input: number, output: number) => {
         if (input <= 0 && output <= 0) return;
@@ -326,6 +330,14 @@ export class ClaudeCodeLoop implements AgentLoop {
           const output = num(u.output_tokens);
           const prev = counted.get(id) ?? { input: 0, output: 0 };
           counted.set(id, { input: Math.max(prev.input, input), output: Math.max(prev.output, output) });
+          const d = details.get(id);
+          details.set(id, {
+            input_tokens: Math.max(d?.input_tokens ?? 0, num(u.input_tokens)),
+            output_tokens: Math.max(d?.output_tokens ?? 0, output),
+            cache_read_input_tokens: Math.max(d?.cache_read_input_tokens ?? 0, num(u.cache_read_input_tokens)),
+            cache_creation_input_tokens: Math.max(d?.cache_creation_input_tokens ?? 0, num(u.cache_creation_input_tokens)),
+          });
+          if (typeof msg.model === "string" && msg.model) served.add(msg.model);
           if (msg.stop_reason === "refusal") refusal = true;
           for (const b of Array.isArray(msg.content) ? msg.content.map(obj) : []) {
             if (b.type === "text" && typeof b.text === "string" && b.text.trim() && !finished) {
@@ -357,15 +369,24 @@ export class ClaudeCodeLoop implements AgentLoop {
       clearTimeout(afterFinish);
       signal?.removeEventListener("abort", onAbort);
 
+      // Per response, until the result's totals replace it. Its output counts are only each
+      // response's opening figure (see the design doc's smoke run 2).
+      let usageDetail = sumDetails([...details.values()]);
       if (result) {
         // modelUsage covers every call, internal ones such as compaction included.
-        let input = 0;
-        let output = 0;
-        for (const mu of Object.values(obj(result.modelUsage)).map(obj)) {
-          input += num(mu.inputTokens) + num(mu.cacheReadInputTokens) + num(mu.cacheCreationInputTokens);
-          output += num(mu.outputTokens);
-        }
-        if (!stopped && !failure) addUsage(input - total.input, output - total.output);
+        const modelUsage = Object.entries(obj(result.modelUsage)).map(([model, v]) => [model, obj(v)] as const);
+        const fromResult = sumDetails(
+          modelUsage.map(([, mu]) => ({
+            input_tokens: num(mu.inputTokens),
+            output_tokens: num(mu.outputTokens),
+            cache_read_input_tokens: num(mu.cacheReadInputTokens),
+            cache_creation_input_tokens: num(mu.cacheCreationInputTokens),
+          })),
+        );
+        for (const [model] of modelUsage) served.add(model);
+        const input = fromResult.input_tokens + fromResult.cache_read_input_tokens + fromResult.cache_creation_input_tokens;
+        if (!stopped && !failure) addUsage(input - total.input, fromResult.output_tokens - total.output);
+        if (modelUsage.length) usageDetail = fromResult;
         if (typeof result.total_cost_usd === "number") listPriceUsd = result.total_cost_usd;
       }
       const base = {
@@ -373,6 +394,8 @@ export class ClaudeCodeLoop implements AgentLoop {
         summary,
         toolCalls,
         ...(listPriceUsd !== undefined ? { listPriceUsd } : {}),
+        usageDetail,
+        ...(served.size ? { models: [...served] } : {}),
       };
 
       if (failure) throw failure;
@@ -399,6 +422,17 @@ export class ClaudeCodeLoop implements AgentLoop {
       await rm(dir, { recursive: true, force: true });
     }
   }
+}
+
+function sumDetails(list: UsageDetail[]): UsageDetail {
+  const t: UsageDetail = { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
+  for (const d of list) {
+    t.input_tokens += d.input_tokens;
+    t.output_tokens += d.output_tokens;
+    t.cache_read_input_tokens += d.cache_read_input_tokens;
+    t.cache_creation_input_tokens += d.cache_creation_input_tokens;
+  }
+  return t;
 }
 
 export type ClaudeCodeStatus = { ok: true; version: string } | { ok: false; message: string };

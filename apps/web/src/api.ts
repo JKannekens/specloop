@@ -27,6 +27,10 @@ export interface RunMeta {
   model?: string;
   /** Which agent loop ran the agents. Missing on demo runs and older runs, which ran on the API. */
   backend?: "api" | "claude-code";
+  /** A rate-limited run: when the Claude plan's limit resets (epoch ms), if known. */
+  resetsAt?: number;
+  /** A queued claude-code run waiting for the plan's limit to reset: it starts at this time (epoch ms). */
+  waitingUntil?: number;
   state: RunState;
   createdAt: number;
   limits?: { iterations: number; tokens: number };
@@ -152,5 +156,7 @@ export const api = {
       body: JSON.stringify({ project, feature, mode }),
     }),
   stopRun: (id: string) => json<RunMeta>(`/runs/${enc(id)}/stop`, { method: "POST" }),
+  /** Start the claude-code runs that wait for the plan's limit now, without waiting for the reset. */
+  resumeQueue: () => json<{ pausedUntil?: number }>("/queue/resume", { method: "POST" }),
   eventsUrl: (id: string) => `${API}/runs/${enc(id)}/events`,
 };

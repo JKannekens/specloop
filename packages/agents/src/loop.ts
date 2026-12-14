@@ -45,6 +45,14 @@ export type AgentStop =
   | "stopped"
   | "rate-limited";
 
+/** Token usage split the way the Messages API reports it. */
+export interface UsageDetail {
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_input_tokens: number;
+  cache_creation_input_tokens: number;
+}
+
 export interface AgentResult {
   stop: AgentStop;
   turns: number;
@@ -57,6 +65,10 @@ export interface AgentResult {
    * (claude-code backend only). Not what a subscription is billed.
    */
   listPriceUsd?: number;
+  /** The attempt's usage split by cache, as Claude Code reports it (claude-code backend only). */
+  usageDetail?: UsageDetail;
+  /** The models that served the attempt, as Claude Code reports them (claude-code backend only). */
+  models?: string[];
 }
 
 /** Claude Code is retrying a model request (claude-code backend only). */

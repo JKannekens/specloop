@@ -302,12 +302,13 @@ export function Outcome({ meta, view }: { meta: RunMeta; view: RunView }) {
       actions = view.builds.length ? codeLink : null;
       break;
     case "rate-limited": {
-      const resets = view.planUsage?.resetsAt;
+      const resets = meta.resetsAt ?? view.planUsage?.resetsAt;
       headline = "Stopped at your Claude plan's usage limit";
       body =
         `${resets ? `The limit resets at ${timeOfDay(resets)}.` : "The limit resets after a while."} ` +
         "specloop stops instead of waiting or spending usage credits. Results from the last verify are kept. " +
-        "Start the run again after the reset, or run the project on the api backend in projects.json.";
+        `${resets ? "Queued claude-code runs wait until then and start by themselves. " : ""}` +
+        "Start this run again after the reset, or run the project on the api backend in projects.json.";
       actions = view.builds.some((x) => x.files) ? codeLink : null;
       break;
     }

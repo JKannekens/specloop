@@ -101,6 +101,10 @@ export function useRunEvents(initial: RunMeta | undefined): {
       setMeta((m) => (m?.state === "queued" ? { ...m, state: "running", startedAt: e.at } : m));
       setConnection("live");
     });
+    // A queued run that starts or stops waiting for the Claude plan's limit, for example.
+    source.addEventListener("meta", (m) => {
+      setMeta(JSON.parse((m as MessageEvent<string>).data) as RunMeta);
+    });
     source.addEventListener("end", (m) => {
       setMeta(JSON.parse((m as MessageEvent<string>).data) as RunMeta);
       setConnection("done");

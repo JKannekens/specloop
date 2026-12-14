@@ -67,6 +67,19 @@ evals/node_modules/.bin/tsx evals/run-eval.mjs --flow .claude/hillclimb/specloop
 ```
 
 `SPECLOOP_EVAL_CASES=slugify,csv` limits the run to matching case IDs.
+
+`--backend claude-code` runs the agents in Claude Code on the Claude subscription it is signed in
+with, instead of API credit (see the server's [Claude Code backend](../apps/server/README.md#claude-code-backend)
+for setup). It uses plan usage, so keep it small: a few cases, in a variant of its own, never
+`baseline`, because Claude Code's loop isn't specloop's own and its numbers aren't comparable
+without saying so. Cases run one at a time, and the pass stops at the first case that meets the
+plan's limit; run the same command after the reset to resume. One easy case used about one
+percentage point of a Pro plan's 5-hour window.
+
+```bash
+SPECLOOP_EVAL_CASES=slugify evals/node_modules/.bin/tsx evals/run-eval.mjs --flow .claude/hillclimb/specloop --variant v2 --backend claude-code
+```
+
 `SPECLOOP_EVAL_CONSTITUTION=off` withholds the constitution from the agents, to measure without it. The runner refuses to run
 after its own code changes until someone reviews it and passes `--approve-harness` once.
 

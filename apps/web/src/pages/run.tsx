@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { api, isFinal, type RunMeta, type StoredEvent } from "../api.js";
 import { Layout } from "../components/layout.js";
 import { Bar, ErrorCard, Loading, Stat, StateChip } from "../components/ui.js";
-import { clock, modelName, num, plural, tokenSum } from "../format.js";
+import { clock, modelName, num, plural, timeOfDay, tokenSum } from "../format.js";
 import { type Connection, useLoad, useNow, useRunEvents } from "../hooks.js";
 import { Link, navigate, useLocation } from "../router.js";
 import { deriveRun, isStep, latestVerify, type RunView } from "../run-model.js";
@@ -54,6 +54,7 @@ export function RunPage({ id }: { id: string }) {
 }
 
 function liveStatus(meta: RunMeta, v: RunView): string {
+  if (meta.state === "queued" && meta.waitingUntil) return `Queued · waits for the Claude plan's limit, until ${timeOfDay(meta.waitingUntil)}`;
   if (meta.state === "queued") return "Queued · waits for the run ahead";
   if (v.active?.agent === "builder") return `Running · builder attempt ${v.active.iteration}`;
   if (v.active?.agent === "test-agent") return v.active.iteration > 1 ? "Running · test agent repairing tests" : "Running · test agent";
@@ -61,6 +62,33 @@ function liveStatus(meta: RunMeta, v: RunView): string {
   if (b && !b.verify) return `Running · verifying build #${b.iteration}`;
   if (v.red.state === "running") return "Running · red check";
   return "Running";
+}
+
+/** A queued claude-code run held back until the plan's limit resets, with a way to start it now. */
+export function WaitingBanner({ until }: { until: number }) {
+  const [state, setState] = useState<"idle" | "busy" | Error>("idle");
+  const resume = () => {
+    setState("busy");
+    api.resumeQueue().then(
+      () => setState("idle"),
+      (e: Error) => setState(e),
+    );
+  };
+  return (
+    <>
+      <div className="banner" role="status">
+        <span className="chip yellow">Waiting</span>
+        <span>
+          An earlier run hit your Claude plan's usage limit, so claude-code runs wait until it resets. This one starts at {timeOfDay(until)}.
+          Starting it sooner will likely stop again at the limit.
+        </span>
+        <button type="button" className="btn" onClick={resume} disabled={state === "busy"}>
+          {state === "busy" ? "Starting…" : "Start now"}
+        </button>
+      </div>
+      {state instanceof Error && <ErrorCard error={state} />}
+    </>
+  );
 }
 
 export function LiveView({
@@ -135,6 +163,7 @@ export function LiveView({
         </div>
       </section>
       {stopError && <ErrorCard error={stopError} />}
+      {meta.state === "queued" && meta.waitingUntil && <WaitingBanner until={meta.waitingUntil} />}
       {connection === "reconnecting" && (
         <div className="banner" role="status">
           <span className="chip yellow">Reconnecting</span>
