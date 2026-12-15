@@ -22,7 +22,7 @@ code an agent writes actually satisfies that spec, clause by clause.
 - [x] **Projects, phase 3b**: apply a passed run to a new branch of the project, with its acceptance tests, without touching your checkout ([design](docs/design/existing-code.md#applying-a-run-phase-3b))
 - [x] **Any language, phase A**: everything specific to TypeScript and vitest in project mode sits behind one interface, and a run picks its toolchain from the project's files ([design](docs/design/stacks.md))
 - [x] **Any language, phase B1**: describe the toolchain of any other project in its settings, and **Try** proves that it works: it installs, runs the project's tests and runs samples with known results, without a model ([guide](docs/toolchains.md#writing-it-yourself))
-- [x] **Any language, phase B2**: **Find the toolchain** lets Claude work it out from the project's files. You approve the image and the install command, specloop proves the result, and Claude repairs what fails ([guide](docs/toolchains.md#finding-it), [design](docs/design/stacks.md#finding-a-toolchain)). So far only tested with a scripted agent, so how often Claude gets it right isn't measured yet
+- [x] **Any language, phase B2**: **Find the toolchain** lets Claude work it out from the project's files. You approve the image and the install command, specloop proves the result, and Claude repairs what fails ([guide](docs/toolchains.md#finding-it), [design](docs/design/stacks.md#finding-a-toolchain)). In the [first real search](docs/design/stacks.md#measuring-it), on a small Go project, Claude's first proposal passed every check, for 28,733 tokens. How often that works on real projects isn't measured yet
 
 ## Try it
 
@@ -145,7 +145,7 @@ ignoring whitespace. Tests linked to changed clauses are stale.
 
 ```bash
 pnpm install
-pnpm test          # 336 tests across core, sandbox, agents, server and web (12 need Docker)
+pnpm test          # 339 tests across core, sandbox, agents, server and web (12 need Docker)
 pnpm typecheck
 pnpm --filter @specloop/core parse test/fixtures/url-shortener
 ```

@@ -502,8 +502,8 @@ Phase B2, built:
    this point you can use any language by writing the object yourself.
    [What phase B1 settled](#what-phase-b1-settled) has the details.
 3. **B2: Claude finds the toolchain.** Built. The agent, the approval, the fixing rounds, the saved file
-   and the dashboard. From here you point specloop at a repo and define nothing. It was tested with a
-   scripted agent, so how often Claude finds a toolchain isn't known yet (see
+   and the dashboard. From here you point specloop at a repo and define nothing. Claude has
+   found one toolchain for real, so how often it does isn't known yet (see
    [measuring it](#measuring-it)). [What phase B2 settled](#what-phase-b2-settled) has the details.
 4. **C: new projects.** The starter files and the `specloop/setup` branch.
 5. **D: dependencies from the plan.** The **New dependencies** list, installed before the agents
@@ -580,11 +580,18 @@ Free first, then small, with your approval for any paid run:
 - **Free, phase B2 (done):** a scripted agent on the Node seed: a good proposal, one that needs a fix, one
   that changes the install (and must ask again), and one that gives up. CI's Docker job also runs a
   search with real containers.
-- **Small paid runs, phase B2 (not done):** Claude finds the toolchain of one seed, to learn what a search
-  costs. There's no measurement to base an estimate on yet. Then the others, if the cost is fine, except
-  python-uv, which is the example in the prompt. What counts is how many are found without help, in how
-  many rounds, and for how many tokens. On the `claude-code` backend this uses your subscription, not API
-  credit.
+- **Small paid runs, phase B2 (one done):** Claude finds the toolchain of one seed, to learn what a search
+  costs. Then the others, if the cost is fine, except python-uv, which is the example in the prompt. What
+  counts is how many are found without help, in how many rounds, and for how many tokens. On the
+  `claude-code` backend this uses your subscription, not API credit.
+  - **Go, 2026-12-15**, with `claude-opus-5-5` on `claude-code`: the first proposal passed all eight
+    checks. Reading and proposing took 47 seconds and 28,733 tokens, and the checks took 30 seconds. It's
+    one run on a project of four files, and the prompt has notes on Go, so it says little about larger
+    projects.
+  - **It found a bug in specloop.** Go marks the folders in its module cache read-only, and specloop
+    couldn't delete its copies of them, so the checks stopped after the install. The Go toolchain written
+    by hand had a flag that avoids this, so CI didn't show it. specloop now makes those folders writable
+    after the install, and the flag is gone from the seed.
 - **Small paid runs, features:** one feature each on the Python and Go seeds, to see whether the
   agents do as well outside TypeScript. For scale, the TypeScript evals' median is $0.19 per run.
 

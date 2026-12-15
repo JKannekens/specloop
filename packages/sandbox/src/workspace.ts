@@ -1,6 +1,7 @@
 import { mkdtemp, mkdir, readFile, readdir, rm, writeFile, cp, lstat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { removeTree } from "./unlock.js";
 
 const IGNORED = new Set(["node_modules", ".git", "dist", "coverage"]);
 
@@ -106,6 +107,6 @@ export class Workspace {
   }
 
   async dispose(): Promise<void> {
-    await rm(this.root, { recursive: true, force: true });
+    await removeTree(this.root);
   }
 }

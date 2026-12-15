@@ -284,6 +284,49 @@ describe("a dependency recipe", () => {
   });
 });
 
+describe("an install that leaves read-only folders", () => {
+  // Go marks every folder in its module cache read-only. Then nothing in them can be deleted.
+  const recipe: DepsRecipe = { plan: () => ({ command: "fetch" }), isManifest: () => false, folders: async () => ["mods"], scratch: () => ["mods/pkg@v1/tmp"] };
+  const install = (code: number): Installer => async (dir) => {
+    execFileSync("sh", ["-c", "mkdir -p mods/pkg@v1/sub && echo x > mods/pkg@v1/sub/a.go && chmod 444 mods/pkg@v1/sub/a.go && chmod 555 mods/pkg@v1/sub mods/pkg@v1 mods"], { cwd: dir });
+    return { code, stdout: "", stderr: "unknown revision v9", timedOut: false, durationMs: 1 };
+  };
+  // Not `temps`: cleaning those up can't delete read-only folders either.
+  const cache = () => Workspace.create("specloop-project-test-");
+
+  it("can be linked into a workspace and cleaned up, and stays as it is in the cache", async () => {
+    const at = await cache();
+    const deps = await prepareDeps({ recipe, snapshotDir: await temp(), files: [], cacheDir: at.root, image: "i", install: install(0) });
+    const ws = await Workspace.create("specloop-project-test-");
+    await linkDeps(deps, ws.root);
+    await linkDeps(deps, ws.root); // again, over the last one
+    expect(await readFile(join(ws.root, "mods/pkg@v1/sub/a.go"), "utf8")).toBe("x\n");
+    expect(await readdir(join(ws.root, "mods/pkg@v1/tmp"))).toEqual([]);
+    expect((await stat(ws.root)).mode & 0o777).toBe(0o700); // still only its owner's
+    await ws.dispose();
+    expect(existsSync(ws.root)).toBe(false);
+    // The files are hardlinks: what cleaning up does to a workspace must not reach the cache.
+    expect((await stat(join(deps.dir, "mods/pkg@v1/sub/a.go"))).mode & 0o777).toBe(0o444);
+    await at.dispose();
+    expect(existsSync(at.root)).toBe(false);
+  });
+
+  it("doesn't stop a workspace from being deleted when a command made them", async () => {
+    // Many folders, so that the first delete is still busy when it's denied.
+    const ws = await Workspace.create("specloop-project-test-");
+    execFileSync("sh", ["-c", "for i in $(seq 150); do mkdir -p c/$i/a/b && echo x > c/$i/a/b/f; done && chmod 555 c/*0/a/b c/*5/a"], { cwd: ws.root });
+    await ws.dispose();
+    expect(existsSync(ws.root)).toBe(false);
+  });
+
+  it("reports why it failed, and leaves nothing behind", async () => {
+    const at = await cache();
+    await expect(prepareDeps({ recipe, snapshotDir: await temp(), files: [], cacheDir: at.root, image: "i", install: install(1) })).rejects.toThrow("unknown revision v9");
+    expect(await readdir(at.root)).toEqual([]);
+    await at.dispose();
+  });
+});
+
 describe("extra environment for a toolchain's commands", () => {
   it("reaches containers and local commands", async () => {
     const args = new DockerExecutor({ env: { GOPROXY: "off" } }).buildArgs("/w", "true", "n");
