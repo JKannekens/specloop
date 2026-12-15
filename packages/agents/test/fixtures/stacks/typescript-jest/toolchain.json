@@ -1,0 +1,42 @@
+{
+  "name": "typescript-jest",
+  "image": "node:22-bookworm-slim",
+  "install": {
+    "command": "npm ci --no-audit --no-fund",
+    "inputs": [
+      "package.json",
+      "package-lock.json"
+    ],
+    "folders": [
+      "node_modules"
+    ]
+  },
+  "suite": {
+    "run": "mkdir -p .specloop && npx jest --ci --runInBand --json --outputFile=.specloop/suite.json",
+    "report": ".specloop/suite.json"
+  },
+  "acceptance": {
+    "run": "mkdir -p .specloop && npx jest --ci --runInBand --json --outputFile=.specloop/acceptance.json {dir}",
+    "report": ".specloop/acceptance.json"
+  },
+  "format": "jest-json",
+  "acceptanceFile": "{clause}.test.ts",
+  "testFiles": [
+    "*.test.ts"
+  ],
+  "missingCode": "Cannot find module",
+  "checks": {
+    "test": "npx jest --ci"
+  },
+  "prompts": {
+    "language": "Use TypeScript. Relative imports have no extension.",
+    "testFramework": "Use Jest's globals (describe, test, expect).",
+    "testImports": "with relative imports from the test file's folder"
+  },
+  "samples": {
+    "passes": "import { add } from \"../../../src/math\";\n\ntest(\"{clause}: adds\", () => expect(add(1, 1)).toBe(2));\n",
+    "fails": "test(\"{clause}: fails\", () => {\n  expect(1).toBe(2); // specloop-hidden\n});\n",
+    "missingCode": "import { x } from \"../../../src/not-there\";\n\ntest(\"{clause}: x\", () => x());\n",
+    "broken": "test(\"{clause}: x\", () => {\n"
+  }
+}

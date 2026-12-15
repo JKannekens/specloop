@@ -1,0 +1,7 @@
+{
+  "lock": "npm install --package-lock-only --no-audit --no-fund",
+  "suite": {
+    "passed": 1,
+    "failed": 0
+  }
+}

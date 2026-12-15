@@ -10,8 +10,8 @@ import type { ToolchainPrompts } from "../toolchain.js";
 export interface ProjectToolchain {
   /** Short identifier, e.g. "typescript-vitest". */
   readonly name: string;
-  /** Whether a project with these files looks like this toolchain's, for `toolchain: "auto"`. */
-  detect(files: ReadonlySet<string>): boolean;
+  /** Whether a project looks like this toolchain's, for `toolchain: "auto"`. */
+  detect(project: DetectFiles): Promise<boolean>;
   /** What detect looks for, for the message when no toolchain matches. */
   readonly looksFor: string;
 
@@ -36,7 +36,18 @@ export interface ProjectToolchain {
   /** The builder's checks when the project sets none. One named "typecheck" must also pass in verify. */
   defaultChecks(project: ProjectFacts): Record<string, string>;
   /** The language-specific parts of the agents' prompts. The rest is the same for every project. */
-  readonly prompts: Pick<ToolchainPrompts, "testNames" | "testFramework" | "language" | "needlessChecks">;
+  readonly prompts: Pick<ToolchainPrompts, "testNames" | "testFramework" | "language" | "needlessChecks"> & {
+    /** Test agent rule: how a test imports the project's code, e.g. "with relative imports from …". */
+    readonly testImports: string;
+  };
+}
+
+/** The project's files at the base commit, before they're written anywhere. */
+export interface DetectFiles {
+  files: ReadonlySet<string>;
+  read(path: string): Promise<string>;
+  /** Where every feature's acceptance tests go. */
+  acceptanceDir: string;
 }
 
 /** The project's files at the base commit. */
@@ -64,9 +75,16 @@ export interface ProjectFacts {
 
 export interface TestCommand {
   run: string;
-  /** The report the command writes, relative to the project's root. */
+  /**
+   * What the command runs. The project's suite alone runs without the feature's acceptance tests in
+   * the project. Every result of the acceptance tests alone counts as the feature's, because not
+   * every report names the files.
+   */
+  covers: "suite" | "acceptance" | "all";
+  /** The report the command writes, relative to the project's root. A glob for a file per class. */
   report: string;
-  parse(report: string): TestReport;
+  /** Reads a report file. `output` is what the command printed, for what the report leaves out. */
+  parse(report: string, output: string): TestReport;
   /** Files specloop writes before it runs the command, by path in the project. */
   files?: Readonly<Record<string, string>>;
 }

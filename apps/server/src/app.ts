@@ -96,6 +96,28 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     };
   });
 
+  /**
+   * The toolchain of a project: its name (or "auto"), the description from the projects file when it
+   * has its own, and the last try of that description since the server started.
+   */
+  app.get<{ Params: { project: string } }>("/projects/:project/toolchain", async (req, reply) => {
+    const p = projects.get(req.params.project);
+    if (!p) return reply.code(404).send(PROJECT_NOT_FOUND);
+    return { toolchain: p.settings.toolchain, description: p.described ?? null, try: runs.toolchainTry(p.id) ?? null };
+  });
+
+  /** Check a described toolchain: install, run the project's tests, run the samples. No model calls. */
+  app.post<{ Params: { project: string } }>("/projects/:project/toolchain/try", async (req, reply) => {
+    const p = projects.get(req.params.project);
+    if (!p) return reply.code(404).send(PROJECT_NOT_FOUND);
+    try {
+      return reply.code(202).header("Location", `/projects/${p.id}/toolchain`).send(await runs.tryToolchain(p.id));
+    } catch (e) {
+      if (e instanceof RunRequestError) return reply.code(400).send({ error: e.message });
+      throw e;
+    }
+  });
+
   app.get<{ Params: { project: string } }>("/projects/:project/features", async (req, reply) => {
     const p = projects.get(req.params.project);
     if (!p) return reply.code(404).send(PROJECT_NOT_FOUND);

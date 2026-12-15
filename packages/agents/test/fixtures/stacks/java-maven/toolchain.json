@@ -1,0 +1,41 @@
+{
+  "name": "java-maven",
+  "image": "maven:3.9-eclipse-temurin-21",
+  "install": {
+    "command": "mvn -B -q -Dmaven.repo.local=.m2 -Dmaven.test.failure.ignore=true test",
+    "inputs": [
+      "pom.xml"
+    ],
+    "folders": [
+      ".m2"
+    ]
+  },
+  "suite": {
+    "run": "mvn -B -o -Dmaven.repo.local=.m2 test",
+    "report": "target/surefire-reports/TEST-*.xml"
+  },
+  "acceptance": {
+    "run": "mvn -B -o -Dmaven.repo.local=.m2 test -Dtest='{feature}_*Test'",
+    "report": "target/surefire-reports/TEST-*.xml"
+  },
+  "acceptanceDir": "src/test/java/acceptance",
+  "acceptanceFile": "{feature}_{clause}Test.java",
+  "testFiles": [
+    "src/test/**"
+  ],
+  "missingCode": "cannot find symbol|package \\S+ does not exist",
+  "checks": {
+    "test": "mvn -B -o -Dmaven.repo.local=.m2 test"
+  },
+  "prompts": {
+    "language": "Use Java 21.",
+    "testFramework": "Use JUnit 5 (org.junit.jupiter.api.Test), in package acceptance, with one class per file, named like the file.",
+    "testImports": "by their package name (import shop.Maths)"
+  },
+  "samples": {
+    "passes": "package acceptance;\n\nimport static org.junit.jupiter.api.Assertions.assertEquals;\n\nimport org.junit.jupiter.api.Test;\nimport shop.Maths;\n\nclass {feature}_{clause}Test {\n    @Test\n    void {clause}_sample() {\n        assertEquals(2, Maths.add(1, 1));\n    }\n}\n",
+    "fails": "package acceptance;\n\nimport static org.junit.jupiter.api.Assertions.assertEquals;\n\nimport org.junit.jupiter.api.Test;\n\nclass {feature}_{clause}Test {\n    @Test\n    void {clause}_sample() {\n        assertEquals(2, 1); // specloop-hidden\n    }\n}\n",
+    "missingCode": "package acceptance;\n\nimport static org.junit.jupiter.api.Assertions.assertEquals;\n\nimport org.junit.jupiter.api.Test;\nimport shop.NotThere;\n\nclass {feature}_{clause}Test {\n    @Test\n    void {clause}_sample() {\n        assertEquals(2, NotThere.x());\n    }\n}\n",
+    "broken": "package acceptance;\n\nimport static org.junit.jupiter.api.Assertions.assertEquals;\n\nimport org.junit.jupiter.api.Test;\n\nclass {feature}_{clause}Test {\n    @Test\n    void {clause}_sample() {\n        assertEquals(2, 1\n    }\n}\n"
+  }
+}

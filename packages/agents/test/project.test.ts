@@ -250,13 +250,24 @@ describe("typescriptVitestProject", () => {
 });
 
 describe("detectToolchain", () => {
-  it("picks the toolchain that fits the project's files, or says why none does", () => {
-    expect(detectToolchain(["package.json", "src/a.ts"]).toolchain).toBe(typescriptVitestProject);
-    expect(detectToolchain(["pyproject.toml", "web/package.json"]).problem).toBe(
-      'No toolchain fits the project\'s files. specloop knows typescript-vitest (a package.json at the project\'s root). If one of these is right, set "toolchain" in the project\'s settings.',
+  const project = (files: Record<string, string>, acceptanceDir = "tests/acceptance") => ({ files: new Set(Object.keys(files)), read: async (p: string) => files[p]!, acceptanceDir });
+  const VITEST = JSON.stringify({ devDependencies: { vitest: "^3.0.0" } });
+
+  it("picks the toolchain that fits the project, or says why none does", async () => {
+    expect((await detectToolchain(project({ "package.json": VITEST }))).toolchain).toBe(typescriptVitestProject);
+    expect((await detectToolchain(project({ "pyproject.toml": "", "web/package.json": VITEST }))).problem).toBe(
+      'No toolchain fits the project\'s files. specloop knows typescript-vitest (vitest in the project\'s package.json). For anything else, describe it in "toolchain" in the project\'s settings.',
     );
     const other: ProjectToolchain = { ...typescriptVitestProject, name: "other" };
-    expect(detectToolchain(["package.json"], [typescriptVitestProject, other]).problem).toMatch(/^The project's files fit more than one toolchain: typescript-vitest, other\./);
+    expect((await detectToolchain(project({ "package.json": VITEST }), [typescriptVitestProject, other])).problem).toMatch(/^The project's files fit more than one toolchain: typescript-vitest, other\./);
+  });
+
+  it("leaves projects with another runner alone, and finds vitest in the acceptance tests' package", async () => {
+    expect((await detectToolchain(project({ "package.json": JSON.stringify({ devDependencies: { jest: "^30.0.0" } }) }))).problem).toMatch(/^No toolchain fits/);
+    expect((await detectToolchain(project({ "package.json": "not json" }))).problem).toMatch(/^No toolchain fits/);
+    const monorepo = { "package.json": "{}", "packages/core/package.json": VITEST };
+    expect((await detectToolchain(project(monorepo, "packages/core/tests/acceptance"))).toolchain).toBe(typescriptVitestProject);
+    expect((await detectToolchain(project(monorepo))).problem).toMatch(/^No toolchain fits/);
   });
 });
 
@@ -266,22 +277,27 @@ describe("detectToolchain", () => {
  */
 const SHELL: ProjectToolchain = {
   name: "shell",
-  detect: (files) => files.has("run-tests.sh"),
+  detect: async ({ files }) => files.has("run-tests.sh"),
   looksFor: "a run-tests.sh",
   image: async () => "busybox",
-  deps: { plan: () => undefined, isManifest: () => false, folder: "env", scratch: [] },
+  deps: { plan: () => undefined, isManifest: () => false, folders: async () => [], scratch: () => [] },
   env: {},
   isTestFile: (p) => p.endsWith("_test.sh"),
   acceptanceFile: (p, id) => `${p.featureDir}/${id.replace("-", "_")}_test.sh`,
   testCommands: (p, only) => {
-    const run = (dir: string, report: string) => ({ run: `sh run-tests.sh ${dir} > ${report}`, report, parse: (xml: string) => fromJUnitXml(xml, { loadError }) });
-    const acceptance = run(p.featureDir, "acceptance.xml");
-    return only === "acceptance" ? [acceptance] : [run("tests", "suite.xml"), acceptance];
+    const run = (covers: "suite" | "acceptance", dir: string) => ({
+      covers,
+      run: `sh run-tests.sh ${dir} > ${covers}.xml`,
+      report: `${covers}.xml`,
+      parse: (xml: string) => fromJUnitXml(xml, { loadError }),
+    });
+    const acceptance = run("acceptance", p.featureDir);
+    return only === "acceptance" ? [acceptance] : [run("suite", "tests"), acceptance];
   },
   missingSource: /not found/,
   protect: [{ globs: ["/run-tests.sh"], refusal: "the test runner", summary: "run-tests.sh" }],
   defaultChecks: () => ({ test: "sh run-tests.sh tests" }),
-  prompts: { testNames: "Name tests after the clause.", testFramework: "Write shell scripts.", language: "Use POSIX shell.", needlessChecks: "nothing" },
+  prompts: { testNames: "Name tests after the clause.", testFramework: "Write shell scripts.", language: "Use POSIX shell.", needlessChecks: "nothing", testImports: "by running them" },
 };
 const loadError = (c: { name: string; file: string; problems: { kind: string; message: string }[] }) =>
   c.problems[0]?.kind === "error" ? { file: c.file, message: c.problems[0].message } : undefined;

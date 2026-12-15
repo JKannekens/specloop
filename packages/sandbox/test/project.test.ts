@@ -1,11 +1,12 @@
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   ApplyRefused,
+  commitFile,
   commitFiles,
   commitToBranch,
   DockerExecutor,
@@ -100,6 +101,7 @@ describe("snapshotCommit", () => {
     const dest = await temp();
     const files = await snapshotCommit(join(root, "apps/web"), await headCommit(root), dest);
     expect(await commitFiles(join(root, "apps/web"), await headCommit(root))).toEqual(files);
+    for (const f of files) expect(await commitFile(join(root, "apps/web"), await headCommit(root), f)).toBe((await readFile(join(dest, f), "utf8")).trim());
     expect(files).toEqual(["package.json", "src/x.ts"]);
   });
 
@@ -260,8 +262,8 @@ describe("a dependency recipe", () => {
     const recipe: DepsRecipe = {
       plan: (files) => (files.includes("deps.lock") ? { lockfile: "deps.lock", command: "fetch", ifEmpty: "nothing was installed" } : undefined),
       isManifest: (p) => p === "deps.toml",
-      folder: "env",
-      scratch: ["cache"],
+      folders: async (root) => ((await readdir(root)).includes("env") ? ["env"] : []),
+      scratch: (folders) => folders.map((f) => `${f}/cache`),
     };
     const install: Installer = async (dir) => {
       await put(dir, { "env/lib.txt": "x" });
@@ -273,6 +275,9 @@ describe("a dependency recipe", () => {
     // The manifest is part of the key, like the lockfile.
     await writeFile(join(snapshot, "deps.toml"), "b");
     expect((await prepareDeps(opts)).dir).not.toBe(first.dir);
+    // So is the plan's own key, for recipes that can install the same files in more than one way.
+    const other = await prepareDeps({ ...opts, recipe: { ...recipe, plan: () => ({ command: "fetch --all", key: "fetch --all" }) } });
+    expect(other.cached).toBe(false);
 
     await expect(prepareDeps({ ...opts, cacheDir: await temp(), install: async () => ({ code: 0, stdout: "", stderr: "", timedOut: false, durationMs: 1 }) })).rejects.toThrow("nothing was installed");
     expect(await prepareDeps({ ...opts, files: [] })).toMatchObject({ paths: [], scratch: [], cached: true });

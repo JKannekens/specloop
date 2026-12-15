@@ -1,8 +1,8 @@
 import type { Clause } from "@specloop/core";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { ApiError, OfflineError, type ProjectDetail, type RunMeta, type StoredEvent } from "../src/api.js";
-import { SettingsList } from "../src/pages/projects.js";
+import { ApiError, OfflineError, type ProjectDetail, type ProjectToolchain, type RunMeta, type StoredEvent, type ToolchainTry } from "../src/api.js";
+import { SettingsList, ToolchainView } from "../src/pages/projects.js";
 import { ErrorCard } from "../src/components/ui.js";
 import { versionsFor } from "../src/pages/code.js";
 import { testFileFor } from "../src/pages/clause-drawer.js";
@@ -299,5 +299,46 @@ describe("runs on a project's existing code", () => {
     expect(html).toContain("Builds on the project's code at HEAD");
     expect(html).toContain("Toolchain auto · picked from the project's files");
     expect(html).toContain("Acceptance tests tests/acceptance/<feature>/");
+  });
+});
+
+describe("toolchain panel", () => {
+  const description = {
+    name: "python-pytest",
+    image: "python:3.12-slim-bookworm",
+    install: { command: "uv sync --frozen", inputs: ["uv.lock"], folders: [".venv"] },
+    suite: { run: "pytest", report: "a.xml" },
+    acceptance: { run: "pytest {dir}", report: "a.xml" },
+    testFiles: ["test_*.py"],
+  };
+  const done: ToolchainTry = { state: "passed", toolchain: "python-pytest", commit: "0123456789", sandbox: "docker", createdAt: 1, endedAt: 2, checks: [{ id: "install", title: "The install works", ok: true, detail: "It left .venv." }], suite: { passed: 3, failed: 0, failing: [] }, samples: true };
+  const show = (last: ToolchainTry | null, error?: Error) => {
+    const t: ProjectToolchain = { toolchain: "python-pytest", description, try: last };
+    return renderToStaticMarkup(<ToolchainView t={t} start={() => {}} error={error} />);
+  };
+
+  it("shows what will run before the first try", () => {
+    const html = text(show(null));
+    for (const s of ["Toolchain · python-pytest", "python:3.12-slim-bookworm", "uv sync --frozen", "pytest {dir}", "Not tried since the server started", "no model calls"]) expect(html).toContain(s);
+  });
+
+  it("shows a try that runs, passed or failed", () => {
+    expect(show({ ...done, state: "running", checks: [] })).toMatch(/<button[^>]* disabled=""[^>]*>Trying…/);
+    const passed = text(show(done));
+    expect(passed).toContain("Every check passed 01234567");
+    expect(passed).toContain("✓ The install works It left .venv.");
+    expect(passed).not.toMatch(/no samples|without Docker|already fail/);
+
+    const failed = text(show({ ...done, state: "failed", checks: [...done.checks, { id: "fails", title: "A test that fails counts as failed", ok: false, detail: "came back as passed" }], suite: { passed: 1, failed: 7, failing: ["a", "b", "c", "d", "e", "f", "g"] } }));
+    expect(failed).toContain("1 of 2 checks failed");
+    expect(failed).toContain("✗ A test that fails counts as failed · failed came back as passed");
+    expect(failed).toContain("already fail, so runs don't count them as broken: a, b, c, d, e and 2 more.");
+  });
+
+  it("says what a try didn't prove", () => {
+    expect(text(show({ ...done, samples: false }))).toContain("nothing shows yet that a failing test is seen as failing");
+    expect(text(show({ ...done, sandbox: "local" }))).toContain("not in python:3.12-slim-bookworm");
+    expect(text(show({ ...done, state: "failed", checks: [], error: "bad object" }))).toContain("Stopped 01234567");
+    expect(text(show(null, new OfflineError()))).toContain(new OfflineError().message);
   });
 });

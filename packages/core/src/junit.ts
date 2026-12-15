@@ -7,6 +7,8 @@ export interface JUnitCase {
   classname: string;
   /** The testcase's file, else the nearest suite's, else "". Not every runner writes one. */
   file: string;
+  /** The name of the nearest suite that has one, else "". In some reports only that says which package failed. */
+  suite: string;
   skipped: boolean;
   problems: { kind: "failure" | "error"; message: string; text: string }[];
 }
@@ -23,8 +25,8 @@ export interface JUnitOptions {
  * Reads JUnit XML, the report format most test runners can write. Several reports become one, for
  * runners that write a file per class.
  *
- * A failure's message is its `message` attribute, and its text only without one. The text is often
- * a whole traceback, which in some runners quotes the test's source, and the builder must not see that.
+ * A failure's message is its `message` attribute, and its text only when there is none or it just
+ * says "Failed". The text is often a whole traceback, and in some runners it quotes the test.
  */
 export function fromJUnitXml(xml: string | readonly string[], options: JUnitOptions = {}): TestReport {
   const out: TestReport = { loadErrors: [], tests: [] };
@@ -40,17 +42,20 @@ export function fromJUnitXml(xml: string | readonly string[], options: JUnitOpti
         // Some runners repeat the class in the name.
         name: c.classname && !c.name.startsWith(c.classname) ? `${c.classname} ${c.name}` : c.name,
         status: c.problems.length ? "failed" : c.skipped ? "skipped" : "passed",
-        messages: c.problems.map((p) => p.message || p.text),
+        messages: c.problems.map((p) => (SAYS_NOTHING.test(p.message) ? p.text || p.message : p.message)),
       });
     }
   }
   return out;
 }
 
+const SAYS_NOTHING = /^\W*(?:(?:the )?test )?(?:failed|failure|error)?\W*$/i;
+
 function readCases(xml: string): JUnitCase[] {
   const cases: JUnitCase[] = [];
   /** The file of each open suite, or its parent's: suites can be nested. */
   const files: string[] = [];
+  const suites: string[] = [];
   let current: JUnitCase | undefined;
   let problem: JUnitCase["problems"][number] | undefined;
   let depth = 0;
@@ -58,8 +63,10 @@ function readCases(xml: string): JUnitCase[] {
   const parser = new SaxesParser();
   parser.on("opentag", ({ name, attributes: a }) => {
     if (depth++ === 0 && name !== "testsuites" && name !== "testsuite") throw new Error(`Not a JUnit XML report: it starts with <${name}>`);
-    if (name === "testsuite") files.push(a.file || files.at(-1) || "");
-    else if (name === "testcase") current = { name: a.name ?? "", classname: a.classname ?? "", file: a.file || files.at(-1) || "", skipped: false, problems: [] };
+    if (name === "testsuite") {
+      files.push(a.file || files.at(-1) || "");
+      suites.push(a.name || suites.at(-1) || "");
+    } else if (name === "testcase") current = { name: a.name ?? "", classname: a.classname ?? "", file: a.file || files.at(-1) || "", suite: suites.at(-1) ?? "", skipped: false, problems: [] };
     else if (current && (name === "failure" || name === "error")) current.problems.push((problem = { kind: name, message: a.message ?? "", text: "" }));
     else if (current && name === "skipped") current.skipped = true;
   });
@@ -70,8 +77,10 @@ function readCases(xml: string): JUnitCase[] {
   parser.on("cdata", text);
   parser.on("closetag", ({ name }) => {
     depth--;
-    if (name === "testsuite") files.pop();
-    else if (name === "failure" || name === "error") {
+    if (name === "testsuite") {
+      files.pop();
+      suites.pop();
+    } else if (name === "failure" || name === "error") {
       if (problem) problem.text = problem.text.trim();
       problem = undefined;
     } else if (name === "testcase" && current) {

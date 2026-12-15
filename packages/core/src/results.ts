@@ -3,8 +3,18 @@ import type { Clause } from "./types.js";
 /** What a test runner reported, in one shape for every runner. */
 export interface TestReport {
   /** Files that failed to load: a syntax error, a failed import, a compile error. */
-  loadErrors: { file: string; message: string }[];
+  loadErrors: LoadError[];
   tests: ReportedTest[];
+}
+
+export interface LoadError {
+  file: string;
+  message: string;
+  /**
+   * Everything the runner said about it, when that's more than the message. For the test agent only:
+   * it can quote the test's source.
+   */
+  output?: string;
 }
 
 export interface ReportedTest {
@@ -50,8 +60,10 @@ export interface ClauseResult {
   id: string;
   status: ClauseStatus;
   tests: { name: string; status: string }[];
-  /** First lines of each failure, safe to show the builder (no test source). */
+  /** First lines of each failure. */
   failures: string[];
+  /** With status "error": everything the runner said about it. It can quote the test, so it never goes to the builder. */
+  output?: string;
 }
 
 export interface VerificationSummary {
@@ -78,6 +90,22 @@ export function clauseIdsIn(s: string): string[] {
   return [...new Set(ids)];
 }
 
+/** What a runner's output says about a clause: each line that names it, with the lines after it (`after` at most). */
+export function linesAboutClause(output: string, id: string, after = 8): string {
+  const out: string[] = [];
+  let left = 0;
+  for (const line of output.split("\n")) {
+    const ids = clauseIdsIn(line);
+    if (ids.includes(id)) left = after + 1;
+    else if (ids.length) left = 0;
+    if (left > 0 && line.trim()) {
+      out.push(line);
+      left--;
+    }
+  }
+  return out.join("\n");
+}
+
 /** Shorten a failure message to its first few lines and strip stack frames and host paths. */
 export function summarizeFailure(msg: string, maxLines = 6): string {
   return msg
@@ -101,11 +129,14 @@ export function mapResults(report: TestReport, clauses: Pick<Clause, "id">[]): V
   );
 
   for (const f of report.loadErrors) {
-    for (const id of clauseIdsIn(f.file.split("/").pop() ?? f.file)) {
+    const inName = clauseIdsIn(f.file.split("/").pop() ?? f.file);
+    // Where a package can't hold two broken files, each clause has its own folder: US1_AS2/acceptance_test.go.
+    for (const id of inName.length ? inName : clauseIdsIn(f.file)) {
       const r = byId.get(id);
       if (!r) continue;
       r.status = "error";
       r.failures.push(summarizeFailure(f.message || "Test file failed to load"));
+      if (f.output !== undefined) r.output = [r.output, f.output].filter(Boolean).join("\n");
     }
   }
   for (const t of report.tests) {

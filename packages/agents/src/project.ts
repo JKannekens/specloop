@@ -1,8 +1,9 @@
 import { realpath } from "node:fs/promises";
-import { mapResults, summarizeFailure, type Clause, type ClauseResult, type TestReport, type VerificationSummary } from "@specloop/core";
-import { linkDeps, matchesAny, Sandbox, Workspace, type Deps, type Executor } from "@specloop/sandbox";
+import { linesAboutClause, mapResults, summarizeFailure, type Clause, type ClauseResult, type TestReport, type VerificationSummary } from "@specloop/core";
+import { globToRegExp, linkDeps, matchesAny, Sandbox, Workspace, type Deps, type Executor } from "@specloop/sandbox";
+import { withoutTestLines } from "./hidden-lines.js";
 import type { AgentToolchain } from "./toolchain.js";
-import type { ProjectFacts, ProjectToolchain } from "./toolchains/project-toolchain.js";
+import type { ProjectFacts, ProjectToolchain, TestCommand } from "./toolchains/project-toolchain.js";
 import { typescriptVitestProject } from "./toolchains/typescript-vitest.js";
 
 /**
@@ -41,6 +42,8 @@ export const PROTECTED: readonly string[] = ["/.specify/", "/.github/", ".speclo
 
 const DEFAULT_SUITE_TIMEOUT_MS = 10 * 60_000;
 const MAX_REPO_MAP_LINES = 80;
+/** How much of a runner's output the test agent gets for one broken test. */
+const MAX_OUTPUT = 6000;
 
 export interface SuiteFailure {
   /** `path/to/file.test.ts > describe > test`, or the file alone when it failed to load. */
@@ -97,7 +100,10 @@ export class ProjectLayout {
       builderChecks: this.checks,
       missingSource: this.lang.missingSource,
       prompts: {
-        ...this.lang.prompts,
+        testNames: this.lang.prompts.testNames,
+        testFramework: this.lang.prompts.testFramework,
+        language: this.lang.prompts.language,
+        needlessChecks: this.lang.prompts.needlessChecks,
         runCheck: `Use run_check to run the project's checks: ${Object.keys(this.checks).join(", ")}. Any tests you add follow the project's naming and check what the spec says, not behaviour you added.`,
         readyWhen: this.checks.typecheck ? "the typecheck check passes" : "the project's checks pass",
       },
@@ -106,12 +112,18 @@ export class ProjectLayout {
 
   /** Why the builder can't write or delete `path`, or undefined when it can. */
   builderRefusal(path: string): string | undefined {
+    if (this.installed(path)) return `${path} is in the project's installed dependencies, which you can't change.`;
     if (matchesAny(path, this.protect)) {
       const group = this.lang.protect.find((g) => matchesAny(path, g.globs));
       return `${path} is protected: you can't change ${group?.refusal ?? "this folder"}.`;
     }
     if (this.base.has(path) && this.lang.isTestFile(path)) return `${path} is one of the project's existing tests, which you can't change.`;
     return undefined;
+  }
+
+  /** Whether a path is in an installed dependency folder: node_modules, .venv. */
+  installed(path: string): boolean {
+    return (this.run.deps?.paths ?? []).some((d) => path === d || path.startsWith(`${d}/`));
   }
 
   /** Why the test agent can't write `path`, or undefined when it can. */
@@ -130,6 +142,11 @@ export class ProjectLayout {
       ".specify/, .github/ and .specloop/",
       ...(extra.length ? [`anything matching ${extra.join(", ")}`] : []),
     ].join("; ");
+  }
+
+  /** How the acceptance tests import the project's code. */
+  get testImports(): string {
+    return this.lang.prompts.testImports;
   }
 
   /** Folders two levels deep with their file counts, so an agent knows where to look. */
@@ -178,12 +195,11 @@ export class ProjectLayout {
     const started = Date.now();
     const sb = await this.sandbox(executor, "specloop-baseline-", true);
     try {
-      const report = await this.runTests(sb, "all");
-      const suite = suiteResults(report, await rootsOf(sb), this.featureTestsDir);
+      const { passed, failing } = await this.suiteIn(sb);
       const typecheck = this.checks.typecheck ? (await sb.exec(this.checks.typecheck, this.suiteTimeout())).code === 0 : undefined;
       return {
-        passed: new Set([...suite].filter(([, r]) => r.passed).map(([k]) => k)),
-        failing: [...suite].filter(([, r]) => !r.passed).map(([k]) => k),
+        passed: new Set(passed),
+        failing,
         ...(typecheck !== undefined ? { typecheck } : {}),
         seconds: Math.round((Date.now() - started) / 1000),
       };
@@ -192,14 +208,53 @@ export class ProjectLayout {
     }
   }
 
+  /** The project's own suite at the base commit, with the files its report names. Throws NoReport. */
+  async suite(executor: Executor): Promise<{ passed: string[]; failing: string[]; files: string[] }> {
+    const sb = await this.sandbox(executor, "specloop-baseline-", true);
+    try {
+      return await this.suiteIn(sb);
+    } finally {
+      await sb.dispose();
+    }
+  }
+
+  private async suiteIn(sb: Sandbox): Promise<{ passed: string[]; failing: string[]; files: string[] }> {
+    const report: TestReport = { loadErrors: [], tests: [] };
+    for (const c of this.lang.testCommands(this.facts, "all")) {
+      if (c.covers !== "acceptance") merge(report, await this.runCommand(sb, c));
+    }
+    const roots = await rootsOf(sb);
+    const results = [...suiteResults(report, roots, this.featureTestsDir)];
+    return {
+      passed: results.filter(([, r]) => r.passed).map(([k]) => k),
+      failing: results.filter(([, r]) => !r.passed).map(([k]) => k),
+      files: [...new Set([...report.tests, ...report.loadErrors].map((t) => relPath(t.file, roots)).filter(Boolean))],
+    };
+  }
+
   /** The feature's acceptance tests against the project without the feature: the red check. */
   async redCheck(executor: Executor, tests: Workspace, targets: Pick<Clause, "id">[]): Promise<VerificationSummary> {
+    return this.acceptanceSummary(await this.acceptanceRun(executor, tests), targets);
+  }
+
+  /** The clauses' results from an acceptance run. For the test agent: it can quote the tests. */
+  acceptanceSummary(run: TestReport | NoReport, targets: Pick<Clause, "id">[]): VerificationSummary {
+    return run instanceof NoReport ? errorSummary(targets, run) : mapResults(run, targets);
+  }
+
+  /** Runs the feature's acceptance tests on the project at the base commit. */
+  async acceptanceRun(executor: Executor, tests: Workspace): Promise<TestReport | NoReport> {
     const sb = await this.sandbox(executor, "specloop-verify-", true);
     try {
-      await sb.workspace.copyFrom(tests, (f) => f.startsWith(`${this.featureTestsDir}/`));
-      const report = await this.runTests(sb, "acceptance").catch((e: Error) => e);
-      if (report instanceof Error) return errorSummary(targets, report.message);
-      return mapResults(acceptanceOnly(report, await rootsOf(sb), this.featureTestsDir), targets);
+      await this.copyAcceptanceTests(tests, sb);
+      const all: TestReport = { loadErrors: [], tests: [] };
+      for (const c of this.lang.testCommands(this.facts, "acceptance")) {
+        merge(all, this.acceptanceOnly(await this.runCommand(sb, c), await rootsOf(sb), c));
+      }
+      return all;
+    } catch (e) {
+      if (e instanceof NoReport) return e;
+      throw e;
     } finally {
       await sb.dispose();
     }
@@ -207,39 +262,71 @@ export class ProjectLayout {
 
   /**
    * The builder's changes plus the acceptance tests, in a fresh copy of the project: the acceptance
-   * tests and the whole suite, then typecheck when it passed at the base commit.
+   * tests and the whole suite, then typecheck when it passed at the base commit. The result is for
+   * the builder, so lines of the acceptance tests are taken out of it.
    */
   async verify(
     executor: Executor,
     opts: { build: Workspace; touched: ReadonlySet<string>; tests: Workspace; targets: Pick<Clause, "id">[]; baseline: Baseline },
   ): Promise<ProjectVerification> {
     const sb = await this.sandbox(executor, "specloop-verify-", true);
+    const sources = Object.values(await this.acceptanceTests(opts.tests));
     try {
       const { files, deleted } = await this.changes(opts.build, opts.touched);
       for (const [p, content] of Object.entries(files)) if (!this.builderRefusal(p)) await sb.workspace.write(p, content);
       for (const p of deleted) if (!this.builderRefusal(p)) await sb.workspace.delete(p).catch(() => undefined);
-      await sb.workspace.copyFrom(opts.tests, (f) => f.startsWith(`${this.featureTestsDir}/`));
 
-      const report = await this.runTests(sb, "all").catch((e: Error) => e);
-      if (report instanceof Error) return { summary: errorSummary(opts.targets, report.message), regressions: [] };
       const roots = await rootsOf(sb);
-      const summary = mapResults(acceptanceOnly(report, roots, this.featureTestsDir), opts.targets);
-      const suite = suiteResults(report, roots, this.featureTestsDir);
+      const acceptance: TestReport = { loadErrors: [], tests: [] };
+      const suite: TestReport = { loadErrors: [], tests: [] };
       const regressions: SuiteFailure[] = [];
-      for (const name of opts.baseline.passed) {
-        const now = suite.get(name) ?? suite.get(name.split(" > ")[0]!);
-        if (now?.passed) continue;
-        regressions.push({ name, message: now?.message ?? "This test didn't run." });
+      let noAcceptance: NoReport | undefined;
+      let suiteRan = true;
+      let copied = false;
+      for (const c of this.lang.testCommands(this.facts, "all")) {
+        // The suite alone runs before the acceptance tests are there: in a compiled language, one
+        // that doesn't compile yet would take the project's own tests down with it.
+        if (c.covers !== "suite" && !copied) {
+          await this.copyAcceptanceTests(opts.tests, sb);
+          copied = true;
+        }
+        const run = await this.runCommand(sb, c).catch((e: unknown) => {
+          if (e instanceof NoReport) return e;
+          throw e;
+        });
+        if (!(run instanceof NoReport)) {
+          if (c.covers !== "suite") merge(acceptance, this.acceptanceOnly(run, roots, c));
+          if (c.covers !== "acceptance") merge(suite, run);
+        } else if (c.covers === "suite") {
+          suiteRan = false;
+          regressions.push({ name: "The project's test suite", message: withoutTestLines(run.message.slice(0, 2000), sources) });
+        } else {
+          if (c.covers === "all") suiteRan = false;
+          noAcceptance = run;
+        }
+      }
+      const summary = builderSafe(this.acceptanceSummary(noAcceptance ?? acceptance, opts.targets), sources);
+      if (suiteRan) {
+        const results = suiteResults(suite, roots, this.featureTestsDir);
+        for (const name of opts.baseline.passed) {
+          const now = results.get(name) ?? results.get(name.split(" > ")[0]!);
+          if (now?.passed) continue;
+          regressions.push({ name, message: withoutTestLines(now?.message ?? "This test didn't run.", sources) });
+        }
       }
       let typecheckErrors: string | undefined;
-      if (opts.baseline.typecheck && this.checks.typecheck) {
+      if (opts.baseline.typecheck && this.checks.typecheck && !(noAcceptance && !suiteRan)) {
         const r = await sb.exec(this.checks.typecheck, this.suiteTimeout());
-        if (r.code !== 0) typecheckErrors = clean((r.stdout + "\n" + r.stderr).trim().split("\n").slice(-40).join("\n"), roots);
+        if (r.code !== 0) typecheckErrors = withoutTestLines(clean((r.stdout + "\n" + r.stderr).trim().split("\n").slice(-40).join("\n"), roots), sources);
       }
       return { summary, regressions, ...(typecheckErrors !== undefined ? { typecheckErrors } : {}) };
     } finally {
       await sb.dispose();
     }
+  }
+
+  private async copyAcceptanceTests(tests: Workspace, sb: Sandbox): Promise<void> {
+    await sb.workspace.copyFrom(tests, (f) => f.startsWith(`${this.featureTestsDir}/`));
   }
 
   /** Feedback for the builder: failing clauses (never test source), regressions and typecheck errors. */
@@ -262,23 +349,71 @@ export class ProjectLayout {
     return this.run.suiteTimeoutMs ?? DEFAULT_SUITE_TIMEOUT_MS;
   }
 
-  /** Runs the feature's acceptance tests, alone or with the project's suite, and merges the reports. */
-  private async runTests(sb: Sandbox, only: "acceptance" | "all"): Promise<TestReport> {
-    const all: TestReport = { loadErrors: [], tests: [] };
-    for (const c of this.lang.testCommands(this.facts, only)) {
-      for (const [path, content] of Object.entries(c.files ?? {})) await sb.workspace.write(path, content);
-      const r = await sb.exec(c.run, this.suiteTimeout());
-      const raw = await sb.workspace.read(c.report).catch(() => undefined);
-      if (!raw) {
-        const why = r.timedOut ? `it took longer than ${Math.round(this.suiteTimeout() / 1000)} seconds` : clean((r.stderr || r.stdout).trim().slice(-2000), sb.workspace.root);
-        throw new Error(`The project's tests didn't run: ${why}`);
-      }
-      const report = c.parse(raw);
-      all.loadErrors.push(...report.loadErrors);
-      all.tests.push(...report.tests);
+  /** Runs one test command and reads its report. Throws NoReport when there is none. */
+  private async runCommand(sb: Sandbox, c: TestCommand): Promise<TestReport> {
+    const ws = sb.workspace;
+    // A report from an earlier command, or one the project keeps in git, isn't this command's.
+    for (const f of await reportFiles(ws, c.report)) await ws.delete(f);
+    if (c.covers === "suite") {
+      // An earlier version of this feature's tests isn't part of the suite.
+      for (const f of await ws.list(this.featureTestsDir).catch(() => [])) await ws.delete(f);
     }
-    return all;
+    for (const [path, content] of Object.entries(c.files ?? {})) await ws.write(path, content);
+    const r = await sb.exec(c.run, this.suiteTimeout());
+    const output = clean(`${r.stdout}\n${r.stderr}`.trim(), await rootsOf(sb));
+
+    const report: TestReport = { loadErrors: [], tests: [] };
+    const found = await reportFiles(ws, c.report);
+    for (const f of found) {
+      const raw = await ws.read(f).catch(() => "");
+      if (!raw) continue;
+      try {
+        merge(report, c.parse(raw, output));
+      } catch (e) {
+        throw new NoReport(`The project's tests didn't run: the report can't be read. ${(e as Error).message}`, output);
+      }
+    }
+    if (!found.length) {
+      // Some runners write no report when there's nothing to run.
+      if (c.covers === "suite" && !r.timedOut && !this.run.baseFiles.some((f) => this.lang.isTestFile(f))) return report;
+      const why = r.timedOut ? `it took longer than ${Math.round(this.suiteTimeout() / 1000)} seconds` : clean((r.stderr || r.stdout).trim().slice(-2000), sb.workspace.root);
+      throw new NoReport(`The project's tests didn't run: ${why}`, output);
+    }
+    return report;
   }
+
+  /** The results that are the feature's own. A command for the acceptance tests alone may not name any files. */
+  private acceptanceOnly(report: TestReport, roots: Roots, c: TestCommand): TestReport {
+    const own = (t: { file: string }) => {
+      const file = relPath(t.file, roots);
+      return file.startsWith(`${this.featureTestsDir}/`) || (c.covers === "acceptance" && !this.base.has(file));
+    };
+    return { loadErrors: report.loadErrors.filter(own), tests: report.tests.filter(own) };
+  }
+}
+
+/** A test command that left no report: the runner didn't start, or the tests didn't compile. */
+export class NoReport extends Error {
+  constructor(
+    message: string,
+    /** Everything the command printed. It can quote the tests. */
+    readonly output: string,
+  ) {
+    super(message);
+  }
+}
+
+const merge = (into: TestReport, from: TestReport) => {
+  into.loadErrors.push(...from.loadErrors);
+  into.tests.push(...from.tests);
+};
+
+/** The files a report path or glob names. A glob is for runners that write one file per class. */
+async function reportFiles(ws: Workspace, report: string): Promise<string[]> {
+  if (!/[*?{[]/.test(report)) return (await ws.exists(report)) ? [report] : [];
+  const fixed = report.split("/").slice(0, report.split("/").findIndex((p) => /[*?{[]/.test(p)));
+  const glob = globToRegExp(report);
+  return (await ws.list(fixed.join("/") || ".")).filter((f) => glob.test(f));
 }
 
 /**
@@ -305,31 +440,44 @@ function clean(message: string, roots: Roots | string): string {
   return message;
 }
 
-function acceptanceOnly(report: TestReport, roots: Roots, dir: string): TestReport {
-  const inDir = (t: { file: string }) => relPath(t.file, roots).startsWith(`${dir}/`);
-  return { loadErrors: report.loadErrors.filter(inDir), tests: report.tests.filter(inDir) };
-}
-
 /** Every test outside the acceptance folder, by `file > full name`, and every file that failed to load. */
 function suiteResults(report: TestReport, roots: Roots, acceptance: string): Map<string, { passed: boolean; message?: string }> {
   const out = new Map<string, { passed: boolean; message?: string }>();
   for (const f of report.loadErrors) {
     const file = relPath(f.file, roots);
     if (file.startsWith(`${acceptance}/`)) continue;
-    out.set(file, { passed: false, message: summarizeFailure(clean(f.message || "The test file failed to load.", roots)) });
+    out.set(file || "A test file", { passed: false, message: summarizeFailure(clean(f.message || "The test file failed to load.", roots)) });
   }
   for (const t of report.tests) {
     const file = relPath(t.file, roots);
     if (file.startsWith(`${acceptance}/`) || (t.status !== "passed" && t.status !== "failed")) continue;
     const message = t.messages.length ? summarizeFailure(clean(t.messages[0]!, roots)) : undefined;
-    out.set(`${file} > ${t.name}`, { passed: t.status === "passed", ...(message ? { message } : {}) });
+    const name = file ? `${file} > ${t.name}` : t.name;
+    // Two tests can share a name. One failure is enough.
+    if (out.get(name)?.passed === false) continue;
+    out.set(name, { passed: t.status === "passed", ...(message ? { message } : {}) });
   }
   return out;
 }
 
-function errorSummary(targets: Pick<Clause, "id">[], message: string): VerificationSummary {
-  const results: ClauseResult[] = targets.map((t) => ({ id: t.id, status: "error", tests: [], failures: [message.slice(0, 2000)] }));
+function errorSummary(targets: Pick<Clause, "id">[], e: NoReport): VerificationSummary {
+  const about = new Map(targets.map((t) => [t.id, linesAboutClause(e.output, t.id)]));
+  const named = [...about.values()].some(Boolean);
+  const results: ClauseResult[] = targets.map((t) => {
+    const own = about.get(t.id)!;
+    const why = own || (named ? "This test didn't run, because another one doesn't load." : e.message);
+    return { id: t.id, status: "error", tests: [], failures: [why.slice(0, 2000)], output: (own || e.output || e.message).slice(0, MAX_OUTPUT) };
+  });
   return { results, passed: 0, total: targets.length, allPassed: false };
+}
+
+/** A summary the builder may see: no lines of the acceptance tests, and no full output. */
+export function builderSafe(summary: VerificationSummary, sources: readonly string[]): VerificationSummary {
+  const safe = (message: string) => {
+    const shown = withoutTestLines(message, sources);
+    return shown.trim() || !message.trim() ? shown : "It failed. The message only quotes the hidden test, so it isn't shown.";
+  };
+  return { ...summary, results: summary.results.map(({ output: _, ...r }) => ({ ...r, failures: r.failures.map(safe) })) };
 }
 
 const trimSlashes = (p: string) => p.replace(/^\.?\/+/, "").replace(/\/+$/, "");

@@ -5,7 +5,10 @@ import { dirname, join } from "node:path";
 import { hostUser, type ExecResult } from "./executors.js";
 
 export interface InstallPlan {
-  lockfile: string;
+  /** The file that pins the versions, when it isn't one of the recipe's manifests. Part of the cache key. */
+  lockfile?: string;
+  /** More for the cache key, when the same files can be installed in more than one way. */
+  key?: string;
   /** Runs in the project's folder, with network access, before any agent starts. */
   command: string;
   /** The error when the install leaves no dependency folder. Without one, that's fine: nothing to install. */
@@ -21,10 +24,10 @@ export interface DepsRecipe {
   plan(files: readonly string[]): InstallPlan | undefined;
   /** Files besides the lockfile that decide what gets installed. They're part of the cache key. */
   isManifest(path: string): boolean;
-  /** The folder an install leaves, at the root or deeper: node_modules. */
-  folder: string;
-  /** Folders inside it that tools write to while they run. */
-  scratch: readonly string[];
+  /** The folders an install left in `root`, relative to it. Throws when one it needs isn't there. */
+  folders(root: string): Promise<string[]>;
+  /** Given those folders, the ones inside them that tools write to while they run. */
+  scratch(folders: readonly string[]): string[];
 }
 
 /**
@@ -53,9 +56,9 @@ const NODE_MANIFEST = /(^|\/)(package\.json|pnpm-workspace\.yaml|\.yarnrc\.yml)$
 export const nodeDeps: DepsRecipe = {
   plan: installPlan,
   isManifest: (path) => NODE_MANIFEST.test(path),
-  folder: "node_modules",
+  folders: (root) => foldersNamed("node_modules", root),
   // Vite bundles a config file into .vite-temp, and Vitest keeps its results cache in .vite.
-  scratch: [".vite", ".vite-temp"],
+  scratch: (folders) => folders.flatMap((f) => [`${f}/.vite`, `${f}/.vite-temp`]),
 };
 
 /** The dependency folders of an installed project, kept in the dependency cache. */
@@ -73,8 +76,8 @@ export type Installer = (dir: string, command: string, timeoutMs: number) => Pro
 
 /**
  * Installs the project's dependencies once per lockfile and keeps them in `cacheDir`. The entry's
- * key covers the manifests, the lockfile and the image, so a change to any of them installs
- * again. `snapshotDir` is the project at the base commit; it isn't changed.
+ * key covers the manifests, the lockfile, the image and the plan's `key`, so a change to any of
+ * them installs again. `snapshotDir` is the project at the base commit; it isn't changed.
  */
 export async function prepareDeps(opts: {
   recipe: DepsRecipe;
@@ -89,9 +92,10 @@ export async function prepareDeps(opts: {
   const { recipe } = opts;
   const plan = recipe.plan(opts.files);
   if (!plan) return { dir: opts.snapshotDir, paths: [], scratch: [], cached: true };
-  const installed = (paths: string[]): Deps => ({ dir, paths, scratch: paths.flatMap((p) => recipe.scratch.map((s) => `${p}/${s}`)) });
+  const installed = (paths: string[]): Deps => ({ dir, paths, scratch: recipe.scratch(paths) });
 
   const hash = createHash("sha256").update(`image ${opts.image}\n`);
+  if (plan.key !== undefined) hash.update(`plan ${plan.key}\n`);
   for (const f of opts.files.filter((f) => recipe.isManifest(f) || f === plan.lockfile).sort()) {
     hash.update(`${f}\n`).update(await readFile(join(opts.snapshotDir, f))).update("\n");
   }
@@ -109,7 +113,7 @@ export async function prepareDeps(opts: {
       const out = (r.stdout + "\n" + r.stderr).trim().split("\n").slice(-30).join("\n");
       throw new Error(`Installing the project's dependencies (${plan.command}) failed${r.timedOut ? " (timed out)" : ""}:\n${out}`);
     }
-    const paths = await foldersNamed(recipe.folder, tmp);
+    const paths = await recipe.folders(tmp);
     if (plan.ifEmpty && paths.length === 0) throw new Error(plan.ifEmpty);
     await writeFile(join(tmp, ".specloop-deps.json"), JSON.stringify({ paths, command: plan.command }));
     await rename(tmp, dir).catch(async (e: NodeJS.ErrnoException) => {
