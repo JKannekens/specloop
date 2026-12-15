@@ -408,6 +408,13 @@ describe("toolchain panel", () => {
     expect(other).toContain("not one of Docker's official images");
     expect(other).toContain("Claude changed what you approved before, because this check failed: The install works. No module named wheel");
     expect(other).toContain("Docker isn't available. Approve to try it again.");
+    // It was approved before, so it may have run.
+    expect(other).not.toContain("Nothing of this has run yet");
+
+    const { install: _, ...noInstall } = description;
+    const ready = text(view({ search: { ...search, proposal: { ...search.proposal!, description: noInstall } } }));
+    expect(ready).toContain("Nothing in this runs with network access. The tests run in a container");
+    expect(ready).toContain("There's nothing to install");
   });
 
   it("shows what a search is doing, and how it failed", () => {

@@ -253,8 +253,9 @@ function Approve({ search, actions }: { search: ToolchainSearch; actions: Toolch
         </div>
       )}
       <p style={{ margin: 0 }}>
-        Nothing of this has run yet. {d.install ? "The install is" : "Getting the image is"} the only step with network access. It runs in a container that has
-        the project's files at <span className="mono">{shortId(search.commit)}</span> and nothing else from your machine.
+        {!search.notice && "Nothing of this has run yet. "}
+        {d.install ? "The install is the only step with network access. It runs" : "Nothing in this runs with network access. The tests run"} in a container that has the
+        project's files at <span className="mono">{shortId(search.commit)}</span> and nothing else from your machine.
       </p>
       <div className="kv">
         <span>Docker image</span>
