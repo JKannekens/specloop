@@ -546,8 +546,8 @@ Free first, then small, with your approval for any paid run:
 - **Free, phase B1 (done):** small seed repos: Python with uv, Python with pinned requirements, Go, Java
   with Maven, PHP with Composer, and TypeScript with Jest. Each has a toolchain written by hand.
   - CI's Docker job tries every one, which also gives the parser real reports from each runner.
-  - Each also gets broken versions that **Try** must reject: a command that hides failures, a wrong
-    report path, a test name that loses its clause ID, feedback that quotes the test.
+  - **Try** must reject wrong descriptions: a command that hides failures, a wrong report path, a test
+    name that loses its clause ID, feedback that quotes the test. These use Node's own test runner.
   - A scripted run goes through the whole loop on the Python seed.
   - The phase A recording must stay the same for TypeScript.
 - **Free, phase B2:** the same seeds with a scripted agent: a good proposal, one that needs a fix, one
