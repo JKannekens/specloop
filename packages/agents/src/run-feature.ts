@@ -13,7 +13,7 @@ import { ProjectLayout, type Baseline, type ProjectRun, type SuiteFailure } from
 import { checkPassed } from "./tools.js";
 import type { LLM } from "./llm.js";
 import { apiLoop, Budget, type AgentLoop, type AgentResult, type AgentStop, type Backend, type PlanUsageInfo, type RetryInfo } from "./loop.js";
-import { typescriptVitest, type Toolchain } from "./toolchain.js";
+import { typescriptVitest, type AgentToolchain, type Toolchain } from "./toolchain.js";
 
 export type AgentName = "test-agent" | "builder";
 
@@ -125,12 +125,12 @@ export interface RunConfig {
    * agents get it in their system prompt. Without it, the prompts are the same as before.
    */
   constitution?: string;
-  /** The project's language and test runner. Default: TypeScript with vitest. */
+  /** The language and test runner of a run that starts from an empty src/. Default: TypeScript with vitest. */
   toolchain?: Toolchain;
   /**
    * Build on the project's existing code instead of an empty src/ (projects phase 3). Both agents
    * start from the project's files at a commit, and verify also runs its own test suite.
-   * TypeScript with vitest only: `toolchain` is ignored.
+   * Its language and test runner are `project.toolchain`, and `toolchain` is ignored.
    */
   project?: ProjectRun;
   /** Spec Kit's contracts and data model, for both agents after the plan. */
@@ -205,7 +205,9 @@ export async function runFeature(opts: RunOptions): Promise<RunResult> {
     opts.onEvent?.({ at: Date.now(), ...e } as RunEvent);
   const budget = new Budget(opts.maxTokens ?? RUN_DEFAULTS.maxTokens);
   const project = opts.project ? new ProjectLayout(opts.project) : undefined;
-  const toolchain = project?.toolchain ?? opts.toolchain ?? typescriptVitest;
+  /** For a run from an empty src/. A project brings its own files and runs its own tests. */
+  const standalone = opts.toolchain ?? typescriptVitest;
+  const toolchain: AgentToolchain = project?.toolchain ?? standalone;
   const maxIterations = opts.maxIterations ?? RUN_DEFAULTS.maxIterations;
   const kinds = opts.targetKinds ?? ["acceptance"];
   const tokens = () => ({ input: budget.input, output: budget.output });
@@ -263,8 +265,8 @@ export async function runFeature(opts: RunOptions): Promise<RunResult> {
   const testSb = project ? await project.sandbox(opts.executor, "specloop-tests-", false) : await Sandbox.create(opts.executor, "specloop-tests-");
   const buildSb = project ? await project.sandbox(opts.executor, "specloop-build-", true) : await Sandbox.create(opts.executor, "specloop-build-");
   if (!project) {
-    await seed(testSb, toolchain);
-    await seed(buildSb, toolchain);
+    await seed(testSb, standalone);
+    await seed(buildSb, standalone);
   }
   /** A run on existing code: every path the builder wrote or deleted. */
   const touched = new Set<string>();
@@ -358,7 +360,7 @@ export async function runFeature(opts: RunOptions): Promise<RunResult> {
     //    A test that passes proves nothing (vacuous). A file that fails for another reason
     //    (syntax error, bad import) is the test agent's bug, so it goes back to the test agent.
     const redCheck = () =>
-      project ? project.redCheck(opts.executor, testSb.workspace, targets) : verify(opts.executor, toolchain, undefined, testSb, targets);
+      project ? project.redCheck(opts.executor, testSb.workspace, targets) : verify(opts.executor, standalone, undefined, testSb, targets);
     let red = await redCheck();
     for (let attempt = 1; ; attempt++) {
       const broken = brokenTests(red, toolchain.missingSource);
@@ -417,7 +419,7 @@ export async function runFeature(opts: RunOptions): Promise<RunResult> {
         feedback = project.feedback(feedbackFor(verification.results.filter((r) => r.status !== "passed"), targets), v);
         continue;
       }
-      verification = await verify(opts.executor, toolchain, buildSb, testSb, targets);
+      verification = await verify(opts.executor, standalone, buildSb, testSb, targets);
       emit({ type: "verify", iteration: i, summary: verification });
       if (verification.allPassed) return finish("passed", i, { verification, vacuous });
       if (budget.exceeded) return finish("budget-exceeded", i, { verification, vacuous });

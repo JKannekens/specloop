@@ -91,6 +91,14 @@ export async function snapshotCommit(root: string, commit: string, dest: string,
   return kept.sort();
 }
 
+/** The files snapshotCommit would write, without writing them. */
+export async function commitFiles(root: string, commit: string, exclude: readonly string[] = []): Promise<string[]> {
+  // In a folder inside the repository, ls-tree lists that folder only, relative to it.
+  const files = (await gitOk(root, ["ls-tree", "-r", "-z", "--name-only", commit])).split("\0").filter(Boolean);
+  const excluded = [...ALWAYS_EXCLUDED, ...exclude];
+  return files.filter((f) => !matchesAny(f, excluded)).sort();
+}
+
 /** Every file and symlink under `dir`, relative to it, with forward slashes. */
 async function walk(dir: string): Promise<string[]> {
   const out: string[] = [];

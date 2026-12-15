@@ -84,8 +84,14 @@ function runProcess(
 export class LocalExecutor implements Executor {
   readonly kind = "local";
 
-  /** @param depsDir a folder whose node_modules (vitest, typescript) is linked into each workspace */
-  constructor(private readonly depsDir: string) {}
+  /**
+   * @param depsDir a folder whose node_modules (vitest, typescript) is linked into each workspace
+   * @param env extra environment variables for every command
+   */
+  constructor(
+    private readonly depsDir: string,
+    private readonly env: Readonly<Record<string, string>> = {},
+  ) {}
 
   async run(workdir: string, command: string, opts: ExecOptions): Promise<ExecResult> {
     const link = join(workdir, "node_modules");
@@ -95,7 +101,7 @@ export class LocalExecutor implements Executor {
     return runProcess("sh", ["-c", command], {
       cwd: workdir,
       // A minimal environment: no API keys or tokens from the parent process leak in.
-      env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: workdir, CI: "1", NO_COLOR: "1" },
+      env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: workdir, CI: "1", NO_COLOR: "1", ...this.env },
       timeoutMs: opts.timeoutMs,
       detached: true,
     });
@@ -116,10 +122,12 @@ export interface DockerOptions {
    * runner image; false for a project's own image, whose dependencies are in the workspace.
    */
   linkDeps: boolean;
-  /** Folders in the workspace, relative to it, mounted read-only: a project's node_modules folders. */
+  /** Folders in the workspace, relative to it, mounted read-only: a project's dependencies (Deps.paths). */
   readOnly: string[];
-  /** Folders inside the read-only ones that stay writable: tools' scratch folders (depsScratch). */
+  /** Folders inside the read-only ones that stay writable: tools' scratch folders (Deps.scratch). */
   writable: string[];
+  /** Extra environment variables for every command. */
+  env: Readonly<Record<string, string>>;
 }
 
 export const DEFAULT_DOCKER: DockerOptions = {
@@ -133,6 +141,7 @@ export const DEFAULT_DOCKER: DockerOptions = {
   linkDeps: true,
   readOnly: [],
   writable: [],
+  env: {},
 };
 
 /**
@@ -176,6 +185,7 @@ export class DockerExecutor implements Executor {
       "-e", "CI=1",
       "-e", "NO_COLOR=1",
       "-e", "HOME=/tmp",
+      ...Object.entries(o.env).flatMap(([k, v]) => ["-e", `${k}=${v}`]),
       "-v", `${workdir}:/work:rw`,
       ...o.readOnly.flatMap((p) => ["-v", `${workdir}/${p}:/work/${p}:ro`]),
       ...o.writable.flatMap((p) => ["-v", `${workdir}/${p}:/work/${p}:rw`]),

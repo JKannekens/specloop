@@ -20,6 +20,7 @@ code an agent writes actually satisfies that spec, clause by clause.
 - [x] **Claude Code backend, phase 2**: the queue pauses until the plan's limit resets, and the evals can run on Claude Code (`--backend claude-code`; [first run](evals/RESULTS.md#claude-code-backend)) ([design](docs/design/claude-code-backend.md#phase-2))
 - [x] **Projects, phase 3a**: build on a project's existing code (`"code": "project"`). The builder starts from the repo at a commit, with the project's own dependencies; verify also runs the project's test suite to catch regressions, and a run produces a patch ([design](docs/design/existing-code.md), [setup](apps/server/README.md#building-on-existing-code))
 - [x] **Projects, phase 3b**: apply a passed run to a new branch of the project, with its acceptance tests, without touching your checkout ([design](docs/design/existing-code.md#applying-a-run-phase-3b))
+- [x] **Any language, phase A**: everything specific to TypeScript and vitest in project mode sits behind one interface, and a run picks its toolchain from the project's files. TypeScript is still the only one; Python and custom toolchains are next ([design](docs/design/stacks.md))
 
 ## Try it
 
@@ -78,6 +79,10 @@ test source.
   test file names, the builder's checks, the verify command and report parser, and the
   language-specific prompt lines. `typescriptVitest` is the default and currently the only one;
   pass another as `runFeature({ toolchain })`. Its dependencies must already be in the sandbox.
+- `ProjectToolchain`: the same for runs on a project's existing code: the image, how dependencies
+  are installed, the test commands and their report, protected files and default checks.
+  `detectToolchain` picks the one that fits a project's files. `typescriptVitestProject` is
+  currently the only one.
 - `ScriptedLLM`: a fake model that replays scripted turns, so the whole loop is tested with real
   vitest runs and no API key.
 
@@ -134,7 +139,7 @@ ignoring whitespace. Tests linked to changed clauses are stale.
 
 ```bash
 pnpm install
-pnpm test          # 141 tests across core, sandbox, agents, server and web
+pnpm test          # 250 tests across core, sandbox, agents, server and web
 pnpm typecheck
 pnpm --filter @specloop/core parse test/fixtures/url-shortener
 ```

@@ -102,7 +102,7 @@ outside `root`, or a duplicate or unsafe id.
 
 | Setting         | Sets                         | Default                                   |
 | --------------- | ---------------------------- | ----------------------------------------- |
-| `toolchain`     | the project's language and test runner | `typescript-vitest` (the only one so far) |
+| `toolchain`     | the project's language and test runner: `typescript-vitest` (the only one so far), or `auto` with `"code": "project"` | `auto` with `"code": "project"`, else `typescript-vitest` |
 | `backend`       | which loop runs the agents: `api` or `claude-code` | `SPECLOOP_BACKEND`, else `api` |
 | `model`         | ClaudeLLM `model`            | `claude-opus-5-5`                         |
 | `effort`        | ClaudeLLM `effort`           | `high`                                    |
@@ -161,9 +161,13 @@ By default a run starts from an empty `src/`, which suits a new, self-contained 
    identity, with a `Generated-by: specloop run <id>` trailer. Merge the branch or open a pull
    request from it.
 
-Project mode needs `root` to be in a git repository with a commit, and the `typescript-vitest`
-toolchain. In Docker it uses `node:<major>-bookworm-slim`; the local sandbox installs and runs on
-the host. Everything an agent reads goes to the model, so `"code": "project"` is also the decision
+**The toolchain.** With `auto`, a run uses the toolchain that fits the project's files at its commit,
+and records it as `toolchain`. `typescript-vitest` fits a project with a `package.json` at its root.
+If none fits, `POST /runs` answers `400` with the reason and no run is created. Set `toolchain` by
+name to skip the check. Other languages are next ([design](../../docs/design/stacks.md)).
+
+Project mode needs `root` to be in a git repository with a commit. For `typescript-vitest`, Docker
+uses `node:<major>-bookworm-slim`; the local sandbox installs and runs on the host. Everything an agent reads goes to the model, so `"code": "project"` is also the decision
 to send it the project's files (except the ones left out).
 
 | Setting           | Sets                                                    | Default             |

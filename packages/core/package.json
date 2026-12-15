@@ -4,7 +4,9 @@
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
-  "bin": { "specloop-parse": "dist/cli.js" },
+  "bin": {
+    "specloop-parse": "dist/cli.js"
+  },
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.check.json",
@@ -14,6 +16,7 @@
   "dependencies": {
     "mdast-util-to-string": "^4.0.0",
     "remark-parse": "^11.0.0",
+    "saxes": "^6.0.0",
     "unified": "^11.0.5",
     "zod": "^3.24.0"
   },

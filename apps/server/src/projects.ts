@@ -1,7 +1,17 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, relative, resolve, sep } from "node:path";
-import { BACKENDS, CLAUDE_DEFAULTS, RUN_DEFAULTS, toolchains, typescriptVitest, type Backend, type ClaudeOptions } from "@specloop/agents";
+import {
+  AUTO_TOOLCHAIN,
+  BACKENDS,
+  CLAUDE_DEFAULTS,
+  projectToolchains,
+  RUN_DEFAULTS,
+  toolchains,
+  typescriptVitest,
+  type Backend,
+  type ClaudeOptions,
+} from "@specloop/agents";
 import { z } from "zod";
 import { FeatureRepo, SAFE_ID } from "./features.js";
 
@@ -10,7 +20,10 @@ export const DEFAULT_PROJECT_ID = "examples";
 
 /** How a project's runs are configured. Each setting is named after the option it sets. */
 export interface RunSettings {
-  /** A name from the `toolchains` registry. */
+  /**
+   * The project's language and test runner: a name from `toolchains`, or with code "project" from
+   * `projectToolchains`. "auto" (code "project" only, and its default): from the project's files.
+   */
   toolchain: string;
   /**
    * Which agent loop runs the agents: "api" (the Messages API, billed as API credit) or
@@ -189,14 +202,12 @@ function build(entry: z.infer<typeof Entry>, opts: LoadOptions): Project {
   const sources = Object.fromEntries(
     keys.map((k) => [k, entry.settings[k] !== undefined ? "project" : fromEnv[k] !== undefined ? "env" : "default"]),
   ) as Record<keyof RunSettings, SettingSource>;
-  // Own keys only: "constructor" or "__proto__" must not pass as a toolchain.
-  if (!Object.hasOwn(toolchains, settings.toolchain)) {
-    throw new Error(`unknown toolchain "${settings.toolchain}" (known: ${Object.keys(toolchains).join(", ")})`);
-  }
-  if (settings.code === "project") {
-    if (settings.toolchain !== typescriptVitest.name) throw new Error(`code "project" works with the ${typescriptVitest.name} toolchain only`);
-    if (!isGitRepository(root)) throw new Error(`code "project" needs root to be in a git repository with at least one commit: ${root}`);
-  }
+  const onProject = settings.code === "project";
+  if (onProject && sources.toolchain === "default") settings.toolchain = AUTO_TOOLCHAIN;
+  if (!onProject && settings.toolchain === AUTO_TOOLCHAIN) throw new Error(`toolchain "${AUTO_TOOLCHAIN}" needs code "project": there are no files to pick one from`);
+  const known = onProject ? [AUTO_TOOLCHAIN, ...Object.keys(projectToolchains)] : Object.keys(toolchains);
+  if (!known.includes(settings.toolchain)) throw new Error(`unknown toolchain "${settings.toolchain}" (known: ${known.join(", ")})`);
+  if (onProject && !isGitRepository(root)) throw new Error(`code "project" needs root to be in a git repository with at least one commit: ${root}`);
   const features = new FeatureRepo(specs, { checkPlan: settings.code === "project" });
   return { id: entry.id, name: entry.name ?? entry.id, root, specsDir: entry.specsDir, settings, sources, features };
 }

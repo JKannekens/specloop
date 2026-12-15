@@ -4,52 +4,80 @@ import { copyFile, cp, link, lstat, mkdir, readFile, readdir, readlink, rename, 
 import { dirname, join } from "node:path";
 import { hostUser, type ExecResult } from "./executors.js";
 
-export type PackageManager = "npm" | "pnpm" | "yarn";
-
 export interface InstallPlan {
-  manager: PackageManager;
   lockfile: string;
   /** Runs in the project's folder, with network access, before any agent starts. */
   command: string;
+  /** The error when the install leaves no dependency folder. Without one, that's fine: nothing to install. */
+  ifEmpty?: string;
+}
+
+/** How one language installs a project's dependencies, and where they end up. */
+export interface DepsRecipe {
+  /**
+   * The install for a project with these files, or undefined when there's nothing to install.
+   * Throws when an install wouldn't be repeatable, for example without a lockfile.
+   */
+  plan(files: readonly string[]): InstallPlan | undefined;
+  /** Files besides the lockfile that decide what gets installed. They're part of the cache key. */
+  isManifest(path: string): boolean;
+  /** The folder an install leaves, at the root or deeper: node_modules. */
+  folder: string;
+  /** Folders inside it that tools write to while they run. */
+  scratch: readonly string[];
 }
 
 /**
- * How to install a project's dependencies, from the lockfile at its root. Undefined when the
+ * How to install a Node project's dependencies, from the lockfile at its root. Undefined when the
  * project has no package.json at its root. Throws when it has one but no lockfile, because
  * an install without one could give each run different versions.
  */
 export function installPlan(files: readonly string[]): InstallPlan | undefined {
   const has = (f: string) => files.includes(f);
-  if (has("pnpm-lock.yaml")) return { manager: "pnpm", lockfile: "pnpm-lock.yaml", command: "corepack pnpm install --frozen-lockfile" };
-  if (has("package-lock.json")) return { manager: "npm", lockfile: "package-lock.json", command: "npm ci --no-audit --no-fund" };
+  if (has("pnpm-lock.yaml")) return { lockfile: "pnpm-lock.yaml", command: "corepack pnpm install --frozen-lockfile", ifEmpty: NO_NODE_MODULES };
+  if (has("package-lock.json")) return { lockfile: "package-lock.json", command: "npm ci --no-audit --no-fund" };
   if (has("yarn.lock")) {
     // Yarn 2+ (Berry) has .yarnrc.yml; Yarn 1 doesn't.
     const command = has(".yarnrc.yml") ? "corepack yarn install --immutable" : "corepack yarn install --frozen-lockfile";
-    return { manager: "yarn", lockfile: "yarn.lock", command };
+    return { lockfile: "yarn.lock", command, ifEmpty: NO_NODE_MODULES };
   }
   if (has("package.json")) throw new Error("The project has a package.json but no lockfile (package-lock.json, pnpm-lock.yaml or yarn.lock). Commit one first.");
   return undefined;
 }
 
-/** The node_modules folders of an installed project, kept in the dependency cache. */
+const NO_NODE_MODULES = "The install left no node_modules folder. Yarn Plug'n'Play isn't supported: set nodeLinker: node-modules.";
+
+const NODE_MANIFEST = /(^|\/)(package\.json|pnpm-workspace\.yaml|\.yarnrc\.yml)$/;
+
+/** Node projects with npm, pnpm or Yarn. */
+export const nodeDeps: DepsRecipe = {
+  plan: installPlan,
+  isManifest: (path) => NODE_MANIFEST.test(path),
+  folder: "node_modules",
+  // Vite bundles a config file into .vite-temp, and Vitest keeps its results cache in .vite.
+  scratch: [".vite", ".vite-temp"],
+};
+
+/** The dependency folders of an installed project, kept in the dependency cache. */
 export interface Deps {
-  /** The cache entry: the project's files at install time, with their node_modules. */
+  /** The cache entry: the project's files at install time, with their dependency folders. */
   dir: string;
-  /** node_modules folders, relative to the project's root, e.g. "node_modules", "packages/a/node_modules". */
+  /** Dependency folders, relative to the project's root, e.g. "node_modules", "packages/a/node_modules". */
   paths: string[];
+  /** Folders inside those that commands may write to, e.g. "node_modules/.vite". */
+  scratch: string[];
 }
 
 /** Runs an install command in a folder. */
 export type Installer = (dir: string, command: string, timeoutMs: number) => Promise<ExecResult>;
 
-const MANIFEST = /(^|\/)(package\.json|pnpm-workspace\.yaml|\.yarnrc\.yml)$/;
-
 /**
  * Installs the project's dependencies once per lockfile and keeps them in `cacheDir`. The entry's
- * key covers every package.json, the lockfile and the image, so a change to any of them installs
+ * key covers the manifests, the lockfile and the image, so a change to any of them installs
  * again. `snapshotDir` is the project at the base commit; it isn't changed.
  */
 export async function prepareDeps(opts: {
+  recipe: DepsRecipe;
   snapshotDir: string;
   files: readonly string[];
   cacheDir: string;
@@ -58,17 +86,19 @@ export async function prepareDeps(opts: {
   install: Installer;
   timeoutMs?: number;
 }): Promise<Deps & { cached: boolean }> {
-  const plan = installPlan(opts.files);
-  if (!plan) return { dir: opts.snapshotDir, paths: [], cached: true };
+  const { recipe } = opts;
+  const plan = recipe.plan(opts.files);
+  if (!plan) return { dir: opts.snapshotDir, paths: [], scratch: [], cached: true };
+  const installed = (paths: string[]): Deps => ({ dir, paths, scratch: paths.flatMap((p) => recipe.scratch.map((s) => `${p}/${s}`)) });
 
   const hash = createHash("sha256").update(`image ${opts.image}\n`);
-  for (const f of opts.files.filter((f) => MANIFEST.test(f) || f === plan.lockfile).sort()) {
+  for (const f of opts.files.filter((f) => recipe.isManifest(f) || f === plan.lockfile).sort()) {
     hash.update(`${f}\n`).update(await readFile(join(opts.snapshotDir, f))).update("\n");
   }
   const key = hash.digest("hex").slice(0, 32);
   const dir = join(opts.cacheDir, key);
   const done = await readFile(join(dir, ".specloop-deps.json"), "utf8").catch(() => undefined);
-  if (done) return { dir, paths: (JSON.parse(done) as { paths: string[] }).paths, cached: true };
+  if (done) return { ...installed((JSON.parse(done) as { paths: string[] }).paths), cached: true };
 
   await mkdir(opts.cacheDir, { recursive: true });
   const tmp = `${dir}.tmp-${randomBytes(4).toString("hex")}`;
@@ -79,31 +109,29 @@ export async function prepareDeps(opts: {
       const out = (r.stdout + "\n" + r.stderr).trim().split("\n").slice(-30).join("\n");
       throw new Error(`Installing the project's dependencies (${plan.command}) failed${r.timedOut ? " (timed out)" : ""}:\n${out}`);
     }
-    const paths = await nodeModulesFolders(tmp);
-    if (plan.manager !== "npm" && paths.length === 0) {
-      throw new Error("The install left no node_modules folder. Yarn Plug'n'Play isn't supported: set nodeLinker: node-modules.");
-    }
+    const paths = await foldersNamed(recipe.folder, tmp);
+    if (plan.ifEmpty && paths.length === 0) throw new Error(plan.ifEmpty);
     await writeFile(join(tmp, ".specloop-deps.json"), JSON.stringify({ paths, command: plan.command }));
     await rename(tmp, dir).catch(async (e: NodeJS.ErrnoException) => {
       // Another run installed the same entry meanwhile: keep theirs.
       if (e.code !== "ENOTEMPTY" && e.code !== "EEXIST") throw e;
       await rm(tmp, { recursive: true, force: true });
     });
-    return { dir, paths, cached: false };
+    return { ...installed(paths), cached: false };
   } catch (e) {
     await rm(tmp, { recursive: true, force: true });
     throw e;
   }
 }
 
-/** node_modules folders under `root`, not counting the ones inside other node_modules folders. */
-async function nodeModulesFolders(root: string): Promise<string[]> {
+/** Folders with this name under `root`, not counting the ones inside each other. */
+async function foldersNamed(name: string, root: string): Promise<string[]> {
   const out: string[] = [];
   const go = async (rel: string) => {
     for (const e of await readdir(join(root, rel), { withFileTypes: true }).catch(() => [])) {
       if (!e.isDirectory() || e.name === ".git") continue;
       const p = rel ? `${rel}/${e.name}` : e.name;
-      if (e.name === "node_modules") out.push(p);
+      if (e.name === name) out.push(p);
       else await go(p);
     }
   };
@@ -112,18 +140,9 @@ async function nodeModulesFolders(root: string): Promise<string[]> {
 }
 
 /**
- * Folders in node_modules that tools write to while they run: Vite bundles a config file into
- * .vite-temp, and Vitest keeps its results cache in .vite.
- */
-const DEPS_SCRATCH = [".vite", ".vite-temp"];
-
-/** The folders in a workspace's node_modules that commands may write to (DockerOptions.writable). */
-export const depsScratch = (deps: Deps): string[] => deps.paths.flatMap((p) => DEPS_SCRATCH.map((s) => `${p}/${s}`));
-
-/**
- * Gives a workspace the cached node_modules folders, as hardlinked copies: fast, and no extra disk
+ * Gives a workspace the cached dependency folders, as hardlinked copies: fast, and no extra disk
  * space. Each container mounts them read-only (DockerOptions.readOnly), so a command can't change
- * the shared files. The scratch folders (depsScratch) are fresh, empty and the workspace's own:
+ * the shared files. The scratch folders are fresh, empty and the workspace's own:
  * a write there can't reach the cache through a hardlink.
  */
 export async function linkDeps(deps: Deps, workspaceRoot: string): Promise<void> {
@@ -133,7 +152,7 @@ export async function linkDeps(deps: Deps, workspaceRoot: string): Promise<void>
     await mkdir(dirname(dest), { recursive: true });
     if (!(await cpLinked(join(deps.dir, p), dest))) await copyLinked(join(deps.dir, p), dest);
   }
-  for (const s of depsScratch(deps)) {
+  for (const s of deps.scratch) {
     const dest = join(workspaceRoot, s);
     await rm(dest, { recursive: true, force: true });
     await mkdir(dest, { recursive: true });
@@ -189,9 +208,6 @@ export function localInstaller(): Installer {
       });
     });
 }
-
-/** The image a project's commands run in: Debian, because native packages target glibc far more often than musl. */
-export const projectImage = (nodeMajor: number) => `node:${nodeMajor}-bookworm-slim`;
 
 /**
  * Runs an install in a container that has network access. Only the project's own files are in it,

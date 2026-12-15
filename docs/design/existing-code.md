@@ -169,6 +169,9 @@ package, you add it to the project first and commit, then run. A validator warni
 
 ### The project's toolchain
 
+Since written, these parts moved behind one interface, `ProjectToolchain`, so other languages can be
+added ([design](stacks.md)). What a TypeScript run does is the same.
+
 `typescript-vitest` gets a project mode. The loop is unchanged; what each part uses changes:
 
 - **Seed files:** none. The project has its own config.

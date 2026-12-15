@@ -1,9 +1,9 @@
-import type { Clause, ClauseResult, ParsedSpec, Task } from "@specloop/core";
+import { clauseIdsIn, type Clause, type ClauseResult, type ParsedSpec, type Task } from "@specloop/core";
 import type { Sandbox } from "@specloop/sandbox";
 import { renderClause, renderSpec, renderTasks } from "./context.js";
 import type { AgentEvents, AgentLoop, AgentResult, Budget } from "./loop.js";
 import type { ProjectLayout } from "./project.js";
-import type { Toolchain } from "./toolchain.js";
+import type { AgentToolchain } from "./toolchain.js";
 import { checkTool, fileTools, finishTool, projectFileTools } from "./tools.js";
 
 /**
@@ -24,7 +24,7 @@ function constitutionSection(constitution: string | undefined, use: string[]): s
   ].join("\n");
 }
 
-export function testAgentSystem(toolchain: Toolchain, constitution?: string): string {
+export function testAgentSystem(toolchain: AgentToolchain, constitution?: string): string {
   const p = toolchain.prompts;
   return `You are the test author on a spec-driven team.
 You write executable acceptance tests from a specification, BEFORE any implementation exists.
@@ -44,7 +44,7 @@ Rules:
   ])}`;
 }
 
-export function builderSystem(toolchain: Toolchain, constitution?: string): string {
+export function builderSystem(toolchain: AgentToolchain, constitution?: string): string {
   const p = toolchain.prompts;
   return `You are the builder on a spec-driven team.
 You implement a feature so that it satisfies every clause of its specification.
@@ -64,7 +64,7 @@ Rules:
 }
 
 /** The system prompt for the test agent in a run on a project's existing code. */
-export function projectTestAgentSystem(toolchain: Toolchain, layout: ProjectLayout, constitution?: string): string {
+export function projectTestAgentSystem(toolchain: AgentToolchain, layout: ProjectLayout, constitution?: string): string {
   const p = toolchain.prompts;
   return `You are the test author on a spec-driven team, working in an existing codebase.
 You write executable acceptance tests from a specification, BEFORE the feature is implemented.
@@ -86,7 +86,7 @@ Rules:
 }
 
 /** The system prompt for the builder in a run on a project's existing code. */
-export function projectBuilderSystem(toolchain: Toolchain, layout: ProjectLayout, constitution?: string): string {
+export function projectBuilderSystem(toolchain: AgentToolchain, layout: ProjectLayout, constitution?: string): string {
   const p = toolchain.prompts;
   return `You are the builder on a spec-driven team, working in an existing codebase.
 You implement a feature by changing the project's code, so that it satisfies every clause of its specification.
@@ -119,7 +119,7 @@ export interface FeatureContext {
   plan: string;
   tasks: Task[];
   targets: Clause[];
-  toolchain: Toolchain;
+  toolchain: AgentToolchain;
   /** The project's constitution, for both agents' system prompts. */
   constitution?: string;
   /** Spec Kit's contracts and data model, after the plan in both agents' prompts. */
@@ -201,8 +201,9 @@ export async function runTestAgent(args: {
   const missing: string[] = [];
   for (const c of ctx.targets) {
     const file = ctx.toolchain.testFile(c.id);
-    const ok = (await sandbox.workspace.exists(file)) && (await sandbox.workspace.read(file)).includes(c.id);
-    if (!ok) missing.push(c.id);
+    const source = (await sandbox.workspace.exists(file)) ? await sandbox.workspace.read(file) : "";
+    // The ID as the spec writes it, or as the language has to: US1_AS2 in a function name.
+    if (!source.includes(c.id) && !clauseIdsIn(source).includes(c.id)) missing.push(c.id);
   }
   return { ...result, missing };
 }

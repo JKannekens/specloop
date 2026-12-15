@@ -1,7 +1,9 @@
 # Design: any language, and new projects
 
-Status: proposal. Builds on [build on existing code](existing-code.md) (projects phase 3), which
-is built. Nothing here is built yet.
+Status: phase A is built, the rest is a proposal. Builds on
+[build on existing code](existing-code.md) (projects phase 3), which is built. Sections that phase A
+built describe the code as it is; [what phase A settled](#what-phase-a-settled) lists where it
+differs from the proposal.
 
 ## Why
 
@@ -23,7 +25,7 @@ npm, pnpm or yarn.** Two things are missing:
 
 The loop itself doesn't care about the language. Starting from a commit, the red check, verify,
 regressions, feedback, the patch and the branch all work on files and test results. The rest
-assumes Node and vitest:
+assumes Node and vitest (this table is from before phase A):
 
 | Part | Where | What it assumes |
 |---|---|---|
@@ -70,82 +72,137 @@ It requires the hyphen, and `\b` sees no word boundary between `_` and `U`.
 
 ### A toolchain for project mode
 
-`ProjectLayout` builds its toolchain from `typescriptVitest` today and overrides parts of it. It
-takes a `ProjectToolchain` instead, and everything in the table above moves into one:
+`ProjectLayout` takes a `ProjectToolchain`, and everything in the table above is in one:
 
 ```ts
-/** A language and test runner, for runs on a project's code. */
+/**
+ * A language and test runner, for runs on a project's existing code. ProjectLayout does everything
+ * that is the same in every language: what each agent may read and write, the project's suite at
+ * the base commit, the red check, verify, regressions and feedback.
+ */
 export interface ProjectToolchain {
+  /** Short identifier, e.g. "typescript-vitest". */
   readonly name: string;
-  /** For `auto`: whether the project's files at the base commit look like this toolchain's. */
-  detect(files: readonly string[]): boolean;
-  /** The image every command runs in, e.g. node:22-bookworm-slim or python:3.12-slim-bookworm. */
-  image(base: BaseFiles): Promise<string>;
-  /** Installs dependencies, with network access, before any agent starts. Undefined: nothing to install. */
-  install(files: readonly string[]): InstallPlan | undefined;
-  /** What the install leaves in the workspace: cached, then mounted read-only (node_modules, .venv). */
-  envFolders: readonly string[];
-  /** Folders inside envFolders that commands write to while they run (.vite, .vite-temp). */
-  scratch: readonly string[];
-  /** Extra environment for every command, e.g. PYTHONDONTWRITEBYTECODE=1. */
-  env: Readonly<Record<string, string>>;
-  tests: {
-    /** The project's own test files and test infrastructure: the suite, and protected. */
-    isTestFile(path: string): boolean;
-    /** Where a clause's acceptance test goes, under the feature's acceptance folder. */
-    acceptanceFile(featureDir: string, featureId: string, clauseId: string): string;
-    /** Commands for verify: one that runs both, or the suite and the acceptance folder separately. */
-    verify(acceptanceDir: string, only: "acceptance" | "all"): TestCommand[];
-    /** A load error that only says a module the feature adds doesn't exist yet. */
-    missingSource: RegExp;
-  };
-  /** Paths the builder can't change, besides the acceptance folder and specloop's own. */
-  protect: readonly string[];
-  /** The builder's named checks when the project sets none. */
-  defaultChecks(base: BaseFiles): Record<string, string>;
-  prompts: ToolchainPrompts;
-  /** Starter files for a new project (setup). Custom toolchains have none. */
-  starter?: Starter;
+  /** Whether a project with these files looks like this toolchain's, for `toolchain: "auto"`. */
+  detect(files: ReadonlySet<string>): boolean;
+  /** What detect looks for, for the message when no toolchain matches. */
+  readonly looksFor: string;
+
+  /** The Docker image the install and every command run in. */
+  image(base: BaseFiles, versions: RuntimeVersions): Promise<string>;
+  /** How dependencies are installed, with network access, before any agent starts. */
+  readonly deps: DepsRecipe;
+  /** Extra environment variables for every command. */
+  readonly env: Readonly<Record<string, string>>;
+
+  /** Whether a path is a test file by the runner's naming. The builder can't change existing ones. */
+  isTestFile(path: string): boolean;
+  /** Where a clause's acceptance test goes, under project.featureDir. The name must contain the clause ID. */
+  acceptanceFile(project: ProjectFacts, clauseId: string): string;
+  /** Commands that run the feature's acceptance tests, alone or with the project's whole suite. */
+  testCommands(project: ProjectFacts, only: "acceptance" | "all"): TestCommand[];
+  /** Matches a load error that only says a module the feature adds doesn't exist yet. */
+  readonly missingSource: RegExp;
+
+  /** What the builder can never change, besides the project's tests and specloop's own files. */
+  readonly protect: readonly ProtectedGroup[];
+  /** The builder's checks when the project sets none. One named "typecheck" must also pass in verify. */
+  defaultChecks(project: ProjectFacts): Record<string, string>;
+  /** The language-specific parts of the agents' prompts. The rest is the same for every project. */
+  readonly prompts: Pick<ToolchainPrompts, "testNames" | "testFramework" | "language" | "needlessChecks">;
 }
 
-interface TestCommand {
+/** The project's files at the base commit. */
+export interface BaseFiles {
+  dir: string;
+  /** Relative to dir. */
+  files: readonly string[];
+}
+
+/** The project's settings for the language version in the sandbox. "auto": from the project's files. */
+export interface RuntimeVersions {
+  node: number | "auto";
+}
+
+/** Where things are in the project. Paths are relative to its root, without slashes at the ends. */
+export interface ProjectFacts {
+  /** Every file at the base commit. */
+  files: ReadonlySet<string>;
+  /** Where every feature's acceptance tests go. */
+  acceptanceDir: string;
+  /** Where this feature's go: <acceptanceDir>/<featureId>. */
+  featureDir: string;
+  featureId: string;
+}
+
+export interface TestCommand {
   run: string;
-  /** Where the command writes its report, relative to the workspace. May be a glob (Maven writes one file per class). */
+  /** The report the command writes, relative to the project's root. */
   report: string;
-  format: "vitest-json" | "junit-xml";
+  parse(report: string): TestReport;
+  /** Files specloop writes before it runs the command, by path in the project. */
+  files?: Readonly<Record<string, string>>;
+}
+
+export interface ProtectedGroup {
+  globs: readonly string[];
+  /** Completes "You can't change …" when the builder tries. */
+  refusal: string;
+  /** Names the files in the builder's system prompt. */
+  summary: string;
 }
 ```
 
 - `ProjectLayout` keeps everything that doesn't depend on the language: the scopes, the baseline,
   regressions, the red check, verify, feedback and the patch.
-- `typescript-vitest` becomes the first `ProjectToolchain`. It keeps its wrapper config, its JSON
-  report and its prompts, so its runs are identical to today. The self-test checks that.
+- `typescript-vitest` is the first `ProjectToolchain`. It keeps its wrapper config, its JSON
+  report and its prompts, so its runs are the same as before.
+- The install is a `DepsRecipe` in the sandbox package, next to the code that runs it: the command
+  for a set of files, which files decide what gets installed, the folder the install leaves
+  (`node_modules`, `.venv`) and the folders inside it that tools write to.
+- Phase B lets `report` be a glob (Maven writes one file per class), and phase C adds an optional
+  `starter`.
 - The `Toolchain` interface for empty mode stays as it is.
 
 ### Test results in one shape
 
-`mapResults` and `suiteResults` read a `VitestReport` today. They read a runner-neutral report
-instead, and each format has a parser:
+`mapResults` and `suiteResults` read a runner-neutral report, and each format has a parser:
 
 ```ts
 export interface TestReport {
   /** Files that failed to load: a syntax error, a failed import, a compile error. */
   loadErrors: { file: string; message: string }[];
-  tests: { file: string; name: string; status: "passed" | "failed" | "skipped"; message?: string }[];
+  tests: ReportedTest[];
+}
+
+export interface ReportedTest {
+  /** As the runner names it: an absolute path, a relative one, or "" when it doesn't say. */
+  file: string;
+  name: string;
+  /** "passed", "failed", or the runner's own word for a test that didn't run. */
+  status: string;
+  /** Why it failed: one message per failure. */
+  messages: string[];
 }
 ```
 
-- `fromVitestJson` gives today's results exactly.
+- `fromVitestJson` gives the same results as before.
 - `fromJUnitXml` reads `<testcase>` elements. The `classname` and `name` make up the test's name.
-  `<failure>` and `<error>` mean failed, and `<skipped>` means skipped. A file that fails to load
-  shows up differently per runner. pytest, for example, reports it as a test case whose `<error>`
-  names the file. Each toolchain says how to recognise one, so it counts as a load error, like
-  vitest's empty file results today. Several report files are merged.
+  `<failure>` and `<error>` mean failed, and `<skipped>` means skipped. Several report files are
+  merged.
+- **Files that fail to load** show up differently per runner. pytest, for example, reports one as a
+  test case whose `<error>` names the file. Each toolchain says how to recognise one
+  (`JUnitOptions.loadError`), so it counts as a load error, like vitest's empty file results.
+- **A failure's message is its `message` attribute.** The element's text is used only when there is
+  no attribute, because some runners quote the test's source there, and the builder must not see the
+  acceptance tests.
 
 **Clause IDs.** Matching ignores case, and accepts `-`, `_` or nothing between the parts:
-`US1-AS2`, `US1_AS2`, `us1_as2` and `US1AS2` are all `US1-AS2`. Boundaries are "not a letter or
-digit", not `\b`, so `test_US1_AS2_redirects` matches. The prompts still tell the test agent to
-start each test name with the clause ID, written in the form the language allows.
+`US1-AS2`, `US1_AS2`, `us1_as2` and `US1AS2` are all `US1-AS2`. An ID can't touch another letter or
+digit, with one exception for names like `US1_AS2Test` and `testUS1AS2`. So `test_US1_AS2_redirects`
+matches, which `\b` would miss. The short forms (`FR`, `NFR`, `SC`, `EC`) need the separator:
+`EC-2` and `EC_2` are clauses, but `EC2` is more likely the AWS service. The prompts still tell the
+test agent to start each test name with the clause ID, written in the form the language allows.
 
 ### Python with pytest
 
@@ -237,15 +294,20 @@ example, a PHP project, whose test runner (PHPUnit) writes JUnit XML itself:
 `toolchain: "auto"` is the default in project mode. On each run, specloop checks the files at the
 base commit:
 
-1. Every built-in toolchain whose `detect` matches.
+1. Every built-in toolchain whose `detect` matches. `typescript-vitest` looks for a `package.json`
+   at the project's root.
 2. **One match:** use it.
 3. **Several matches**, such as a Python service with a `package.json` for its tooling: the
    feature's plan decides. Spec Kit's plan has a Technical Context section with the language and
    the testing framework ("Language/Version: Python 3.12", "Testing: pytest"). If the plan doesn't
-   settle it, the run is blocked and asks you to set `toolchain`.
+   settle it, the run is refused and asks you to set `toolchain`.
 4. **No match:** if the project has no files besides its specs, it's a new project, and the run is
-   blocked with a pointer to setup. Otherwise the run is blocked and asks you to set `toolchain`
+   refused with a pointer to setup. Otherwise the run is refused and asks you to set `toolchain`
    or define a custom one.
+
+A refused run is never created: `POST /runs` answers `400` with the reason, as it does for other
+problems with the request. Phase A does steps 1, 2 and the plain refusals. Reading the plan comes
+with phase B, when there is a second toolchain to choose, and the pointer to setup with phase C.
 
 The plan is also checked when there's one match. A plan that says Python for a repo detected as
 TypeScript gets a validator warning. The repo's files win, because they're what will actually run.
@@ -261,7 +323,7 @@ A new project is a git repository with Spec Kit's files and nothing that builds 
 Setup turns it into a project that feature runs work on:
 
 1. **You ask for it:** `POST /projects/:project/setup`, or **Set up the project** in the
-   dashboard. The dashboard offers it when a run would be blocked because no toolchain matches.
+   dashboard. The dashboard offers it when a run would be refused because no toolchain matches.
 2. **The stack:** the project's `toolchain` setting if it names a built-in, else the plan's
    Technical Context of the feature you start from. If neither names a stack specloop has a
    starter for, setup says so and stops.
@@ -346,45 +408,40 @@ toolchain. A project's `protect` adds to its toolchain's list.
 
 ## Code changes
 
-- `packages/core/src/results.ts`:
-  - `TestReport`, `fromVitestJson`, `fromJUnitXml`
-  - `mapResults` takes a `TestReport`
-  - clause ID matching per [Test results in one shape](#test-results-in-one-shape)
+Phase A, built:
 
-  `fromJUnitXml` needs an XML parser, a small dependency.
-- `packages/agents/src/project.ts`: `ProjectLayout` takes a `ProjectToolchain`. The vitest parts
-  move to `packages/agents/src/toolchains/typescript-vitest.ts`: `wrapperConfig`, `runVitest`,
-  `TEST_FILE`, `MISSING_MODULE`, the TypeScript entries of `PROTECTED` and `defaultChecks`.
-- `packages/agents/src/toolchains/`: new modules:
+- `packages/core/src/results.ts`: `TestReport`, `fromVitestJson`, clause ID matching.
+  `packages/core/src/junit.ts`: `fromJUnitXml`, with `saxes` as the XML parser.
+- `packages/agents/src/toolchains/`: `project-toolchain.ts` (the interface), `typescript-vitest.ts`
+  and `detect.ts`. `project.ts` keeps what is the same in every language.
+- `packages/sandbox/src/deps.ts`: `DepsRecipe`, with `nodeDeps` as the first one.
+  `executors.ts`: `env`, for each toolchain's environment.
+- `apps/server`: `toolchain: "auto"`, and `RunMeta.toolchain`. `apps/web` shows both.
+
+Still to do:
+
+- `packages/agents/src/toolchains/`:
   - `python-pytest.ts`
   - `custom.ts`, which builds a toolchain from the settings object
-  - `detect.ts`, for `auto` and the check against the plan's Technical Context
-- `packages/sandbox/src/deps.ts`:
-  - `installPlan` and `nodeModulesFolders` move into the toolchains
-  - `Deps.paths` becomes the toolchain's `envFolders`
-  - `depsScratch` uses the toolchain's `scratch`
-  - the cache key adds the toolchain's name
-- `packages/sandbox/src/executors.ts`: `DockerOptions.env`, for each toolchain's environment.
-- `apps/server/src/projects.ts`: `toolchain` accepts `auto`, the built-in names, and a custom
-  object, checked with zod at startup. Plus the `python` setting.
-- `apps/server/src/runner.ts`:
-  - detect the toolchain per run, and record it in `RunMeta.toolchain`
-  - the image comes from the toolchain
-  - `setup(project, feature)`
+  - the check against the plan's Technical Context, in `detect.ts`
+- `packages/sandbox/src/deps.ts`: the cache key adds the install command
+- `apps/server/src/projects.ts`: `toolchain` also accepts a custom object, checked with zod at
+  startup. Plus the `python` setting.
+- `apps/server/src/runner.ts`: `setup(project, feature)`
 - `apps/server/src/app.ts`:
   - `POST /projects/:project/setup`
   - `GET /projects/:project` reports the detected toolchain, or why none matched
-- `apps/web`: the toolchain on the project and run pages, and the **Set up the project** button.
+- `apps/web`: the **Set up the project** button.
 - `packages/sandbox/docker/`: unchanged. Project mode already uses public images.
 
 ## Phases
 
-1. **A: one interface, no change in behaviour.**
+1. **A: one interface, no change in behaviour.** Built.
    - `ProjectToolchain`, `TestReport`, the JUnit parser and the wider clause ID matching
    - `typescript-vitest` moved behind the interface
    - `toolchain: "auto"`, which finds TypeScript only at this point
 
-   The self-test shows TypeScript project runs are unchanged.
+   [What phase A settled](#what-phase-a-settled) covers how it was checked.
 2. **B: Python, and custom toolchains.** `python-pytest` with uv, Poetry and requirements files,
    plus the custom toolchain object.
 3. **C: setup for new projects.** Starters for both built-ins, the endpoint and the button.
@@ -393,13 +450,35 @@ toolchain. A project's `protect` adds to its toolchain's list.
 5. **Later:** `typescript-jest` (small: jest's JSON report has the same shape as vitest's), then Go,
    then other built-ins as people need them. Each comes with eval cases.
 
+### What phase A settled
+
+- **The self-test doesn't cover project mode.** It runs the eval cases, which start from an empty
+  `src/`. So the check was a recording instead: a scripted project run at a repo's root and in a
+  monorepo package, on `main` and after the move. The prompts, tool definitions, commands, events,
+  saved files, results, dependency cache key and Docker arguments were byte-identical.
+- **Differences outside that recording.** When the builder is refused a protected file, the message
+  names the group the file is in. In a list of failing tests, files that failed to load come first.
+  More spellings of a clause ID match.
+- **The JUnit parser was tested on real reports from Jest and vitest**, plus a few small written
+  ones. It hasn't read a real pytest or Maven report yet. Phase B adds those.
+
+For phase B:
+
+- pytest's failure text quotes the test's source, so only the `message` attribute may reach the
+  builder. That attribute can also name the asserted call (`where 5 = clamp(5, 0, 3)`). Check on a
+  real report how much of the test it shows, and cut it if needed.
+- Jest's JUnit report leaves out files that fail to load. A Jest toolchain should read its JSON
+  report.
+- The dependency cache key must include the install command, because a custom toolchain can change it.
+- The test agent's project prompt says "with relative imports from the test file's folder", which is
+  JavaScript-specific and belongs in the toolchain's prompts.
+
 ## Measuring it
 
 Free first, then small, with your approval for any paid run:
 
-- **Free, phase A:** the self-test runs TypeScript project mode with scripted models before and
-  after the move, and the events must match. Parser tests use JUnit files saved from real pytest,
-  Maven and Jest runs.
+- **Free, phase A (done):** a recorded project run before and after the move, see
+  [what phase A settled](#what-phase-a-settled).
 - **Free, phase B:** a Python seed repo with a scripted run through the whole loop, in the local
   sandbox and in Docker: the red check, a regression, a passed run and a patch. `check-cases` runs
   on the new Python cases: each reference solution passes, each reference test fails without code,

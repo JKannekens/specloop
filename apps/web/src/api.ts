@@ -25,6 +25,8 @@ export interface RunMeta {
   feature: string;
   mode: RunMode;
   model?: string;
+  /** The language and test runner the run used. Missing on older runs, which all used typescript-vitest. */
+  toolchain?: string;
   /** Which agent loop ran the agents. Missing on demo runs and older runs, which ran on the API. */
   backend?: "api" | "claude-code";
   /** A rate-limited run: when the Claude plan's limit resets (epoch ms), if known. */
@@ -66,6 +68,7 @@ export type StoredEvent = RunEvent & { seq: number };
 export const patchUrl = (id: string, withTests: boolean) => `${API}/runs/${encodeURIComponent(id)}/patch${withTests ? "?tests=1" : ""}`;
 
 export interface RunSettings {
+  /** "auto" on projects that build on their own code: each run picks it from the project's files. */
   toolchain: string;
   /** "api" or "claude-code". Missing from servers older than the claude-code backend. */
   backend?: string;

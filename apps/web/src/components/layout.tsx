@@ -57,7 +57,7 @@ export function Layout({ project, section, children }: { project?: string; secti
         <div className="spacer" />
         {settings && (
           <span className="mono dim" style={{ fontSize: 12 }}>
-            {settings.toolchain} · {settings.model}
+            {settings.toolchain === "auto" ? "auto toolchain" : settings.toolchain} · {settings.model}
           </span>
         )}
       </header>

@@ -164,6 +164,12 @@ export function LiveView({
               </dd>
             </div>
           )}
+          {meta.code === "project" && meta.toolchain && (
+            <div>
+              <dt>toolchain</dt>
+              <dd className="mono">{meta.toolchain}</dd>
+            </div>
+          )}
         </dl>
         <div className="btns">
           <button type="button" className="btn" onClick={stop} disabled={stopping}>
@@ -434,7 +440,7 @@ export function ReplayView({
     <>
       <section className="head">
         <div style={{ flex: "1 1 480px", minWidth: 0 }}>
-          <Crumbs meta={meta} extra={meta.mode === "demo" ? "demo" : modelName(meta.model)} />
+          <Crumbs meta={meta} extra={(meta.mode === "demo" ? "demo" : modelName(meta.model)) + (meta.code === "project" && meta.toolchain ? ` · ${meta.toolchain}` : "")} />
           <h1 className="title">
             {title ?? meta.feature}
             <StateChip state={meta.state}>{chipText}</StateChip>

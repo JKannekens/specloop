@@ -1,26 +1,30 @@
 import { realpath } from "node:fs/promises";
-import { mapResults, summarizeFailure, type Clause, type ClauseResult, type VerificationSummary, type VitestReport } from "@specloop/core";
+import { mapResults, summarizeFailure, type Clause, type ClauseResult, type TestReport, type VerificationSummary } from "@specloop/core";
 import { linkDeps, matchesAny, Sandbox, Workspace, type Deps, type Executor } from "@specloop/sandbox";
-import { typescriptVitest, type Toolchain } from "./toolchain.js";
+import type { AgentToolchain } from "./toolchain.js";
+import type { ProjectFacts, ProjectToolchain } from "./toolchains/project-toolchain.js";
+import { typescriptVitestProject } from "./toolchains/typescript-vitest.js";
 
 /**
  * A run that builds on a project's existing code (projects phase 3, `code: "project"`): both agents
  * start from the project's files at a commit, and verify also runs the project's own test suite.
  */
 export interface ProjectRun {
+  /** The project's language and test runner. Default: TypeScript with vitest. */
+  toolchain?: ProjectToolchain;
   /** The project's files at the base commit (snapshotCommit). Never written to. */
   baseDir: string;
   /** Those files, relative to baseDir. */
   baseFiles: readonly string[];
-  /** The project's node_modules folders, from the dependency cache (prepareDeps). */
+  /** The project's installed dependencies, from the dependency cache (prepareDeps). */
   deps?: Deps;
   /** The feature's folder name: its acceptance tests go in <acceptanceDir>/<featureId>/. */
   featureId: string;
   /** Where every feature's acceptance tests go, relative to the project's root. */
   acceptanceDir: string;
-  /** Named checks for the builder. Default: typecheck (when there's a tsconfig.json) and test. */
+  /** Named checks for the builder. Default: the toolchain's. */
   checks?: Record<string, string>;
-  /** Globs the builder can't change, besides PROTECTED. */
+  /** Globs the builder can't change, besides PROTECTED and the toolchain's. */
   protect?: readonly string[];
   /** The project's Spec Kit features folder, relative to its root. The builder can't change it. */
   specsDir?: string;
@@ -29,37 +33,11 @@ export interface ProjectRun {
 }
 
 /**
- * What the builder can never change: without these, it could make a run pass by editing a test,
- * loosening the compiler or test config, or adding a dependency the sandbox can't install.
+ * What the builder can never change in any project. Each toolchain adds its manifests, lockfiles and
+ * config (ProjectToolchain.protect): without these, the builder could make a run pass by editing a
+ * test, loosening the compiler or test config, or adding a dependency the sandbox can't install.
  */
-export const PROTECTED: readonly string[] = [
-  "**/package.json",
-  "**/package-lock.json",
-  "**/pnpm-lock.yaml",
-  "**/pnpm-workspace.yaml",
-  "**/yarn.lock",
-  "**/.yarnrc*",
-  "**/.npmrc",
-  "**/vitest.config.*",
-  "**/vitest.workspace.*",
-  "**/vite.config.*",
-  "**/tsconfig*.json",
-  "/.specify/",
-  "/.github/",
-  ".specloop/",
-  "vitest.specloop.config.mjs",
-];
-
-/** A test file by vitest's default naming. Existing ones are part of the project's suite. */
-const TEST_FILE = /(^|\/)__tests__\/|\.(test|spec)\.[cm]?[jt]sx?$/;
-
-/** The config specloop writes in the verify sandbox: the project's own, plus the acceptance tests. */
-export const VITEST_WRAPPER = "vitest.specloop.config.mjs";
-
-const CONFIG_NAMES = ["vitest", "vite"].flatMap((n) => ["ts", "mts", "cts", "js", "mjs", "cjs"].map((e) => `${n}.config.${e}`));
-
-/** A load error that only says a module the feature adds doesn't exist yet. */
-const MISSING_MODULE = /Cannot find module|Failed to load url|Does the file exist\?|does not provide an export named/;
+export const PROTECTED: readonly string[] = ["/.specify/", "/.github/", ".specloop/"];
 
 const DEFAULT_SUITE_TIMEOUT_MS = 10 * 60_000;
 const MAX_REPO_MAP_LINES = 80;
@@ -91,67 +69,48 @@ export interface ProjectVerification {
 /** Where things are in the project, and what each agent may change. */
 export class ProjectLayout {
   readonly featureTestsDir: string;
-  /** The folder vitest runs in, relative to the root ("" for the root): the package the acceptance tests are in. */
-  readonly vitestRoot: string;
-  /** The project's vitest (or vite) config in vitestRoot, if any. */
-  readonly vitestConfig?: string;
   readonly checks: Record<string, string>;
-  readonly toolchain: Toolchain;
-  private readonly base: Set<string>;
+  /** The project's toolchain as the agents see it: this feature's test files, and the project's checks. */
+  readonly toolchain: AgentToolchain;
+  private readonly lang: ProjectToolchain;
+  private readonly facts: ProjectFacts;
+  private readonly base: ReadonlySet<string>;
   private readonly protect: string[];
 
   constructor(readonly run: ProjectRun) {
+    this.lang = run.toolchain ?? typescriptVitestProject;
     this.base = new Set(run.baseFiles);
     const acc = trimSlashes(run.acceptanceDir);
     this.featureTestsDir = `${acc}/${run.featureId}`;
-    this.vitestRoot = this.packageOf(acc);
-    const config = CONFIG_NAMES.find((n) => this.base.has(join(this.vitestRoot, n)));
-    if (config) this.vitestConfig = config;
-    this.checks = run.checks && Object.keys(run.checks).length ? { ...run.checks } : this.defaultChecks();
-    this.protect = [...PROTECTED, `${acc}/`, ...(run.specsDir && trimSlashes(run.specsDir) !== "." ? [`/${trimSlashes(run.specsDir)}/`] : []), ...(run.protect ?? [])];
+    this.facts = { files: this.base, acceptanceDir: acc, featureDir: this.featureTestsDir, featureId: run.featureId };
+    this.checks = run.checks && Object.keys(run.checks).length ? { ...run.checks } : this.lang.defaultChecks(this.facts);
+    this.protect = [
+      ...PROTECTED,
+      ...this.lang.protect.flatMap((g) => g.globs),
+      `${acc}/`,
+      ...(run.specsDir && trimSlashes(run.specsDir) !== "." ? [`/${trimSlashes(run.specsDir)}/`] : []),
+      ...(run.protect ?? []),
+    ];
     this.toolchain = {
-      ...typescriptVitest,
-      name: "typescript-vitest (project)",
-      seed: {},
-      testFile: (clauseId) => `${this.featureTestsDir}/${clauseId}.test.ts`,
+      name: this.lang.name,
+      testFile: (clauseId) => this.lang.acceptanceFile(this.facts, clauseId),
       builderChecks: this.checks,
-      missingSource: MISSING_MODULE,
+      missingSource: this.lang.missingSource,
       prompts: {
-        ...typescriptVitest.prompts,
-        testFramework: 'Use vitest (import { describe, it, expect } from "vitest"), and the project\'s test helpers where they fit.',
-        language: "Use TypeScript, and follow the project's module conventions (look at how existing files import each other).",
+        ...this.lang.prompts,
         runCheck: `Use run_check to run the project's checks: ${Object.keys(this.checks).join(", ")}. Any tests you add follow the project's naming and check what the spec says, not behaviour you added.`,
         readyWhen: this.checks.typecheck ? "the typecheck check passes" : "the project's checks pass",
       },
     };
   }
 
-  /** The nearest folder at or above `dir` that has a package.json, or the root. */
-  private packageOf(dir: string): string {
-    const parts = dir.split("/");
-    for (let i = parts.length; i > 0; i--) {
-      const d = parts.slice(0, i).join("/");
-      if (this.base.has(`${d}/package.json`)) return d;
-    }
-    return "";
-  }
-
-  private defaultChecks(): Record<string, string> {
-    const checks: Record<string, string> = {};
-    if (this.base.has(join(this.vitestRoot, "tsconfig.json"))) checks.typecheck = this.inRoot("npx tsc --noEmit -p .");
-    checks.test = this.inRoot("npx vitest run --reporter=dot --passWithNoTests");
-    return checks;
-  }
-
-  /** A command that runs in vitestRoot. */
-  inRoot(command: string): string {
-    return this.vitestRoot ? `cd '${this.vitestRoot}' && ${command}` : command;
-  }
-
   /** Why the builder can't write or delete `path`, or undefined when it can. */
   builderRefusal(path: string): string | undefined {
-    if (matchesAny(path, this.protect)) return `${path} is protected: you can't change ${describeProtected(path)}.`;
-    if (this.base.has(path) && TEST_FILE.test(path)) return `${path} is one of the project's existing tests, which you can't change.`;
+    if (matchesAny(path, this.protect)) {
+      const group = this.lang.protect.find((g) => matchesAny(path, g.globs));
+      return `${path} is protected: you can't change ${group?.refusal ?? "this folder"}.`;
+    }
+    if (this.base.has(path) && this.lang.isTestFile(path)) return `${path} is one of the project's existing tests, which you can't change.`;
     return undefined;
   }
 
@@ -166,8 +125,7 @@ export class ProjectLayout {
     return [
       "the project's existing test files",
       `the acceptance tests in ${trimSlashes(this.run.acceptanceDir)}/`,
-      "package.json files and lockfiles",
-      "vitest, vite and tsconfig files",
+      ...this.lang.protect.map((g) => g.summary),
       ...(this.run.specsDir && trimSlashes(this.run.specsDir) !== "." ? [`the specs in ${trimSlashes(this.run.specsDir)}/`] : []),
       ".specify/, .github/ and .specloop/",
       ...(extra.length ? [`anything matching ${extra.join(", ")}`] : []),
@@ -220,7 +178,7 @@ export class ProjectLayout {
     const started = Date.now();
     const sb = await this.sandbox(executor, "specloop-baseline-", true);
     try {
-      const report = await this.runVitest(sb, false);
+      const report = await this.runTests(sb, "all");
       const suite = suiteResults(report, await rootsOf(sb), this.featureTestsDir);
       const typecheck = this.checks.typecheck ? (await sb.exec(this.checks.typecheck, this.suiteTimeout())).code === 0 : undefined;
       return {
@@ -239,7 +197,7 @@ export class ProjectLayout {
     const sb = await this.sandbox(executor, "specloop-verify-", true);
     try {
       await sb.workspace.copyFrom(tests, (f) => f.startsWith(`${this.featureTestsDir}/`));
-      const report = await this.runVitest(sb, true).catch((e: Error) => e);
+      const report = await this.runTests(sb, "acceptance").catch((e: Error) => e);
       if (report instanceof Error) return errorSummary(targets, report.message);
       return mapResults(acceptanceOnly(report, await rootsOf(sb), this.featureTestsDir), targets);
     } finally {
@@ -249,7 +207,7 @@ export class ProjectLayout {
 
   /**
    * The builder's changes plus the acceptance tests, in a fresh copy of the project: the acceptance
-   * tests and the whole suite in one vitest run, then typecheck when it passed at the base commit.
+   * tests and the whole suite, then typecheck when it passed at the base commit.
    */
   async verify(
     executor: Executor,
@@ -262,7 +220,7 @@ export class ProjectLayout {
       for (const p of deleted) if (!this.builderRefusal(p)) await sb.workspace.delete(p).catch(() => undefined);
       await sb.workspace.copyFrom(opts.tests, (f) => f.startsWith(`${this.featureTestsDir}/`));
 
-      const report = await this.runVitest(sb, false).catch((e: Error) => e);
+      const report = await this.runTests(sb, "all").catch((e: Error) => e);
       if (report instanceof Error) return { summary: errorSummary(opts.targets, report.message), regressions: [] };
       const roots = await rootsOf(sb);
       const summary = mapResults(acceptanceOnly(report, roots, this.featureTestsDir), opts.targets);
@@ -304,46 +262,27 @@ export class ProjectLayout {
     return this.run.suiteTimeoutMs ?? DEFAULT_SUITE_TIMEOUT_MS;
   }
 
-  /** Runs vitest with the project's config, widened to the acceptance tests, and returns its report. */
-  private async runVitest(sb: Sandbox, acceptanceOnly: boolean): Promise<VitestReport> {
-    const rel = relativeTo(this.vitestRoot, this.featureTestsDir);
-    await sb.workspace.write(join(this.vitestRoot, VITEST_WRAPPER), wrapperConfig(this.vitestConfig, rel));
-    const reportFile = join(this.vitestRoot, ".specloop/report.json");
-    const filter = acceptanceOnly ? ` '${rel}/'` : "";
-    const r = await sb.exec(
-      this.inRoot(`npx vitest run --config ${VITEST_WRAPPER} --reporter=json --outputFile=.specloop/report.json --passWithNoTests${filter}`),
-      this.suiteTimeout(),
-    );
-    const raw = await sb.workspace.read(reportFile).catch(() => undefined);
-    if (!raw) {
-      const why = r.timedOut ? `it took longer than ${Math.round(this.suiteTimeout() / 1000)} seconds` : clean((r.stderr || r.stdout).trim().slice(-2000), sb.workspace.root);
-      throw new Error(`The project's tests didn't run: ${why}`);
+  /** Runs the feature's acceptance tests, alone or with the project's suite, and merges the reports. */
+  private async runTests(sb: Sandbox, only: "acceptance" | "all"): Promise<TestReport> {
+    const all: TestReport = { loadErrors: [], tests: [] };
+    for (const c of this.lang.testCommands(this.facts, only)) {
+      for (const [path, content] of Object.entries(c.files ?? {})) await sb.workspace.write(path, content);
+      const r = await sb.exec(c.run, this.suiteTimeout());
+      const raw = await sb.workspace.read(c.report).catch(() => undefined);
+      if (!raw) {
+        const why = r.timedOut ? `it took longer than ${Math.round(this.suiteTimeout() / 1000)} seconds` : clean((r.stderr || r.stdout).trim().slice(-2000), sb.workspace.root);
+        throw new Error(`The project's tests didn't run: ${why}`);
+      }
+      const report = c.parse(raw);
+      all.loadErrors.push(...report.loadErrors);
+      all.tests.push(...report.tests);
     }
-    return JSON.parse(raw) as VitestReport;
+    return all;
   }
 }
 
-/** A vitest config that loads the project's own and adds the feature's acceptance folder to `include`. */
-export function wrapperConfig(projectConfig: string | undefined, acceptanceFolder: string): string {
-  return [
-    "// Written by specloop for verify: the project's vitest config, with the feature's acceptance tests included.",
-    ...(projectConfig ? [`import * as project from "./${projectConfig}";`, "const loaded = project.default ?? {};"] : ["const loaded = {};"]),
-    'const base = typeof loaded === "function" ? await loaded({ command: "serve", mode: "test" }) : loaded;',
-    "const test = base.test ?? {};",
-    "export default {",
-    "  ...base,",
-    "  test: {",
-    "    ...test,",
-    `    include: [...(test.include ?? ["**/*.{test,spec}.?(c|m)[jt]s?(x)"]), ${JSON.stringify(`${acceptanceFolder}/**/*.test.ts`)}],`,
-    "    watch: false,",
-    "  },",
-    "};",
-    "",
-  ].join("\n");
-}
-
 /**
- * The workspace's absolute paths as vitest may report them: the folder itself, its real path
+ * The workspace's absolute paths as a test runner may report them: the folder itself, its real path
  * (when the temp folder is behind a symlink), and /work in a Docker container.
  */
 type Roots = readonly string[];
@@ -366,25 +305,24 @@ function clean(message: string, roots: Roots | string): string {
   return message;
 }
 
-function acceptanceOnly(report: VitestReport, roots: Roots, dir: string): VitestReport {
-  return { ...report, testResults: report.testResults.filter((f) => relPath(f.name, roots).startsWith(`${dir}/`)) };
+function acceptanceOnly(report: TestReport, roots: Roots, dir: string): TestReport {
+  const inDir = (t: { file: string }) => relPath(t.file, roots).startsWith(`${dir}/`);
+  return { loadErrors: report.loadErrors.filter(inDir), tests: report.tests.filter(inDir) };
 }
 
 /** Every test outside the acceptance folder, by `file > full name`, and every file that failed to load. */
-function suiteResults(report: VitestReport, root: Roots, acceptance: string): Map<string, { passed: boolean; message?: string }> {
+function suiteResults(report: TestReport, roots: Roots, acceptance: string): Map<string, { passed: boolean; message?: string }> {
   const out = new Map<string, { passed: boolean; message?: string }>();
-  for (const f of report.testResults) {
-    const file = relPath(f.name, root);
+  for (const f of report.loadErrors) {
+    const file = relPath(f.file, roots);
     if (file.startsWith(`${acceptance}/`)) continue;
-    if (f.assertionResults.length === 0) {
-      if (f.status === "failed") out.set(file, { passed: false, message: summarizeFailure(clean(f.message || "The test file failed to load.", root)) });
-      continue;
-    }
-    for (const a of f.assertionResults) {
-      if (a.status !== "passed" && a.status !== "failed") continue;
-      const message = a.failureMessages?.length ? summarizeFailure(clean(a.failureMessages[0]!, root)) : undefined;
-      out.set(`${file} > ${a.fullName}`, { passed: a.status === "passed", ...(message ? { message } : {}) });
-    }
+    out.set(file, { passed: false, message: summarizeFailure(clean(f.message || "The test file failed to load.", roots)) });
+  }
+  for (const t of report.tests) {
+    const file = relPath(t.file, roots);
+    if (file.startsWith(`${acceptance}/`) || (t.status !== "passed" && t.status !== "failed")) continue;
+    const message = t.messages.length ? summarizeFailure(clean(t.messages[0]!, roots)) : undefined;
+    out.set(`${file} > ${t.name}`, { passed: t.status === "passed", ...(message ? { message } : {}) });
   }
   return out;
 }
@@ -394,12 +332,4 @@ function errorSummary(targets: Pick<Clause, "id">[], message: string): Verificat
   return { results, passed: 0, total: targets.length, allPassed: false };
 }
 
-function describeProtected(path: string): string {
-  if (/package\.json$|lock|\.yarnrc|\.npmrc|pnpm-workspace/.test(path)) return "dependency manifests or lockfiles (you can't add packages)";
-  if (/(vitest|vite)\.config|vitest\.workspace|tsconfig/.test(path)) return "test or compiler config";
-  return "this folder";
-}
-
 const trimSlashes = (p: string) => p.replace(/^\.?\/+/, "").replace(/\/+$/, "");
-const join = (dir: string, file: string) => (dir ? `${dir}/${file}` : file);
-const relativeTo = (dir: string, path: string) => (dir && path.startsWith(`${dir}/`) ? path.slice(dir.length + 1) : path);
