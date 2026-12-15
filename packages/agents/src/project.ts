@@ -69,6 +69,20 @@ export interface ProjectVerification {
   typecheckErrors?: string;
 }
 
+/** Folders two levels deep with their file counts. */
+export function repoMap(files: Iterable<string>): string {
+  const counts = new Map<string, number>();
+  for (const f of files) {
+    const parts = f.split("/");
+    const dir = parts.length === 1 ? "." : parts.slice(0, Math.min(2, parts.length - 1)).join("/");
+    counts.set(dir, (counts.get(dir) ?? 0) + 1);
+  }
+  const lines = [...counts.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([d, n]) => `${d === "." ? "." : `${d}/`} (${n} file${n === 1 ? "" : "s"})`);
+  return lines.length > MAX_REPO_MAP_LINES
+    ? [...lines.slice(0, MAX_REPO_MAP_LINES), `… ${lines.length - MAX_REPO_MAP_LINES} more folders`].join("\n")
+    : lines.join("\n");
+}
+
 /** Where things are in the project, and what each agent may change. */
 export class ProjectLayout {
   readonly featureTestsDir: string;
@@ -149,18 +163,9 @@ export class ProjectLayout {
     return this.lang.prompts.testImports;
   }
 
-  /** Folders two levels deep with their file counts, so an agent knows where to look. */
+  /** The project's folders, so an agent knows where to look. */
   repoMap(): string {
-    const counts = new Map<string, number>();
-    for (const f of this.base) {
-      const parts = f.split("/");
-      const dir = parts.length === 1 ? "." : parts.slice(0, Math.min(2, parts.length - 1)).join("/");
-      counts.set(dir, (counts.get(dir) ?? 0) + 1);
-    }
-    const lines = [...counts.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([d, n]) => `${d === "." ? "." : `${d}/`} (${n} file${n === 1 ? "" : "s"})`);
-    return lines.length > MAX_REPO_MAP_LINES
-      ? [...lines.slice(0, MAX_REPO_MAP_LINES), `… ${lines.length - MAX_REPO_MAP_LINES} more folders`].join("\n")
-      : lines.join("\n");
+    return repoMap(this.base);
   }
 
   /** A sandbox holding the project at the base commit, with its dependencies when it runs commands. */

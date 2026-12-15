@@ -33,7 +33,8 @@ function truncate(s: string): string {
   return s.length > MAX_OUTPUT ? s.slice(0, MAX_OUTPUT) + "\n…[output truncated]" : s;
 }
 
-function runProcess(
+/** Runs a program on the host and keeps the start of its output. */
+export function runProcess(
   cmd: string,
   args: string[],
   opts: { cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs: number; detached?: boolean; onTimeout?: () => void },

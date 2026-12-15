@@ -38,6 +38,22 @@ describe("Workspace", () => {
     await expect(s.workspace.read("src/evil.ts")).rejects.toBeInstanceOf(PathEscapeError);
   });
 
+  it("refuses every path that goes through a symlinked folder", async () => {
+    const s = await make();
+    const outside = await make();
+    await outside.workspace.write("secret.txt", "x");
+    await s.exec(`ln -s '${outside.workspace.root}' docs && mkdir src && ln -s ../docs src/nested`);
+    for (const p of ["docs/secret.txt", "src/nested/secret.txt"]) {
+      await expect(s.workspace.read(p)).rejects.toBeInstanceOf(PathEscapeError);
+      await expect(s.workspace.delete(p)).rejects.toBeInstanceOf(PathEscapeError);
+    }
+    await expect(s.workspace.write("docs/new.txt", "x")).rejects.toBeInstanceOf(PathEscapeError);
+    await expect(s.workspace.write("docs/a/b.txt", "x")).rejects.toBeInstanceOf(PathEscapeError);
+    await expect(s.workspace.list("docs")).rejects.toBeInstanceOf(PathEscapeError);
+    expect(await s.workspace.list()).toEqual([]);
+    expect(await outside.workspace.list()).toEqual(["secret.txt"]);
+  });
+
   it("copies selected files between workspaces", async () => {
     const a = (await make()).workspace;
     const b = (await make()).workspace;

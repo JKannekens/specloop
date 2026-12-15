@@ -32,6 +32,8 @@ export interface RunMeta {
    * `baseCommit` when the setting is "auto". Missing on runs from before it was recorded (typescript-vitest).
    */
   toolchain?: string;
+  /** Claude found the toolchain, so it can be found again when it stops fitting the project. */
+  toolchainFound?: true;
   /** Which agent loop ran the agents. Missing on demo runs and on runs from before the choice existed (API). */
   backend?: Backend;
   state: RunState;

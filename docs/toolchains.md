@@ -1,9 +1,47 @@
-# Describing a toolchain
+# Toolchains
 
-specloop has one built-in toolchain for existing code: TypeScript tested with vitest. For anything
-else, describe the toolchain in the project's settings: which Docker image to use, how to install,
-how to run the tests and how to read the results. Then press **Try** on the project page to see
-whether the description works, before any run uses it.
+A toolchain says how to install a project, run its tests and read the results. specloop has one built
+in for existing code: TypeScript tested with vitest. For anything else, let Claude find it, or
+[write it yourself](#writing-it-yourself).
+
+## Finding it
+
+1. Add the project to `.specloop/projects.json` with `"code": "project"` and no `toolchain`, and
+   restart the server.
+2. Press **Find the toolchain** on the project page. Claude reads the project's files at the commit you
+   have checked out. It can't run anything. It uses the project's model and backend, for at most
+   500,000 tokens (or the project's `tokenBudget`, if that's lower).
+3. Look at the Docker image and the install command, and press **Approve and check**. The install is the
+   only step with network access, so nothing runs before this. It runs in a container that holds only
+   the project's files.
+4. specloop [checks it](#try): it installs, runs the project's tests, and runs four sample tests whose
+   results it knows. When a check fails, Claude gets the output and corrects its proposal, up to three
+   times. If that changes the image or the install command, you approve again.
+5. When every check passes, it's saved. Every run uses it from then on, without a model call.
+
+It needs Docker: with `SPECLOOP_SANDBOX=local`, an install would run directly on your machine, and
+specloop doesn't do that with a command a model wrote.
+
+**When it doesn't work.** The project page shows the last proposal and the check that failed. You can
+search again, or finish the proposal by hand. Claude can also say that there's nothing to find, for
+example because the project has no tests or no file that pins its versions.
+
+**When the project changes.** The toolchain stays as it is until you press **Find again**. The old one is
+only replaced when the new one passes every check. If a run is `blocked` because the project's tests
+didn't run, that may be why.
+
+**Where it's saved.** In `.specloop/toolchains/<project>.json` on the server (or the folder
+`SPECLOOP_TOOLCHAINS_DIR` names), with the image's digest and the installs you approved. Delete the file
+while the server is stopped to start over. A `toolchain` in the project's settings goes first.
+
+**What to check yourself.** The builder can't change test files, manifests, lockfiles and test config
+with well-known names. If another file decides whether a test passes, and it isn't in the list on the
+approval screen, add it to `protect` in the project's settings.
+
+## Writing it yourself
+
+Put the toolchain in the project's settings. Then press **Try** on the project page to see whether it
+works, before any run uses it.
 
 The quickest start is to copy one that works. CI tries every one of these on a small project:
 
@@ -29,7 +67,7 @@ Put the object in `.specloop/projects.json` and restart the server:
 
 In the samples, change the imports to something your project really has.
 
-## Fields
+### Fields
 
 | Field | What it is |
 |---|---|
@@ -89,4 +127,6 @@ The samples are small tests, one per file, with `{clause}` where the clause ID g
 Without samples, only the first three checks run. Then nothing shows that a failing test is seen as
 failing, which every result depends on, so add them.
 
-The result is kept until the server restarts. A run doesn't require a successful try.
+For a toolchain from the project's settings, samples are optional, the result is kept until the server
+restarts, and a run doesn't require a successful try. A toolchain Claude found always has samples and
+is only saved after it passed. **Try again** checks it at the commit you have now.

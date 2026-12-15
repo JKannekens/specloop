@@ -4,72 +4,47 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   apiLoop,
-  AUTO_TOOLCHAIN,
   ClaudeCodeLoop,
   claudeCodeStatus,
   ClaudeLLM,
   claudeCredentialSource,
-  describedToolchain,
-  detectToolchain,
   NO_CREDENTIALS_MESSAGE,
-  projectToolchains,
   runFeature,
   slugifyDemo,
   toolchains,
-  tryToolchain,
-  typescriptVitest,
   type AgentLoop,
   type LLM,
   type ProjectRun,
-  type ProjectToolchain,
   type RunEvent,
-  type TryCheck,
-  type TryResult,
 } from "@specloop/agents";
 import { findConstitution, type Constitution } from "@specloop/core";
 import {
   ApplyRefused,
-  commitFile,
-  commitFiles,
   commitToBranch,
   DockerExecutor,
-  dockerInstaller,
   hasUncommittedChanges,
   headCommit,
-  localInstaller,
   LocalExecutor,
   makePatch,
-  prepareDeps,
   snapshotCommit,
-  type Deps,
   type Executor,
-  type Installer,
 } from "@specloop/sandbox";
+import { RunRequestError } from "./errors.js";
 import type { Feature } from "./features.js";
 import { DEFAULT_PROJECT_ID, type Project, type ProjectRepo } from "./projects.js";
 import type { RunMeta, RunMode, RunStore } from "./store.js";
-
-export class RunRequestError extends Error {}
+import { Toolchains, type PickedToolchain, type ToolchainsConfig } from "./toolchains.js";
 
 /** A run that can't be applied to a branch, and why (`POST /runs/:id/apply` answers 409). */
 export class ApplyError extends Error {}
 
-export interface RunnerConfig {
-  /** Folder whose node_modules has vitest + typescript, for the local executor. */
-  localDepsDir: string;
-  /** Sandbox for Claude runs. Demo runs always use local: their code is fixed and known. */
-  sandbox: "docker" | "local";
+export interface RunnerConfig extends ToolchainsConfig {
   /** Milliseconds per scripted model call in demo mode, so the stream looks like a real run. */
   demoDelayMs: number;
   /** Override model creation (tests). */
   makeLLM?: (mode: RunMode, project: Project, feature: Feature) => LLM;
-  /**
-   * Where runs on existing code keep each project's installed dependencies, one entry per
-   * lockfile. Default: specloop-deps in the system's temp folder.
-   */
-  depsCacheDir?: string;
-  /** Override how a project's dependencies are installed (tests). */
-  makeInstaller?: (image: string) => Installer;
+  /** Override the model that finds a project's toolchain (tests). */
+  makeFinderLLM?: (project: Project) => LLM;
   /** Override the agent loop of claude-code runs (tests). */
   makeClaudeCodeLoop?: (project: Project) => AgentLoop;
   /** How to start Claude Code for the claude-code backend. Default: `claude` on PATH. */
@@ -101,29 +76,6 @@ export const NOT_LOOPBACK_MESSAGE =
 /** The one feature demo mode has a scripted run for. */
 const DEMO = { project: DEFAULT_PROJECT_ID, feature: "002-slugify" };
 
-/** A toolchain by name. `onProject` is the toolchain itself when the run builds on the project's code. */
-interface PickedToolchain {
-  name: string;
-  onProject?: ProjectToolchain;
-}
-
-/** The checks of a project's described toolchain at one commit: queued, running or done. */
-export interface ToolchainTry {
-  state: "queued" | "running" | "passed" | "failed";
-  toolchain: string;
-  commit: string;
-  sandbox: "docker" | "local";
-  createdAt: number;
-  endedAt?: number;
-  /** The checks done so far. */
-  checks: TryCheck[];
-  suite?: TryResult["suite"];
-  /** Whether the description has samples. Without them, only the install and the project's tests are checked. */
-  samples: boolean;
-  /** Why the checks stopped, when that isn't a failed check. */
-  error?: string;
-}
-
 interface QueuedRun {
   meta: RunMeta;
   project: Project;
@@ -145,10 +97,9 @@ export class RunManager {
   private active: Promise<void> | undefined;
   /** Runs that can still be stopped: queued or running. */
   private readonly stoppable = new Map<string, AbortController>();
-  /** Toolchain checks that wait for their turn. They go before queued runs: they're short, and runs depend on them. */
-  private readonly tryQueue: (() => Promise<void>)[] = [];
-  /** The last try of each project's toolchain, since the server started. */
-  private readonly tries = new Map<string, ToolchainTry>();
+  /** Toolchain work that waits for its turn. It goes before queued runs: it's short, and runs depend on it. */
+  private readonly jobs: (() => Promise<void>)[] = [];
+  readonly toolchains: Toolchains;
   /** Runs being applied to a branch right now. */
   private readonly applying = new Set<string>();
   /**
@@ -162,7 +113,22 @@ export class RunManager {
     private readonly store: RunStore,
     private readonly projects: ProjectRepo,
     private readonly config: RunnerConfig,
-  ) {}
+  ) {
+    this.toolchains = new Toolchains(projects.list(), config, {
+      enqueue: (job) => {
+        this.jobs.push(job);
+        void this.pump();
+      },
+      agentLoop: async (project) => {
+        if (project.settings.backend === "claude-code" && this.paused()) {
+          throw new RunRequestError(`Your Claude plan's usage limit was reached. It resets around ${new Date(this.pausedUntil!).toISOString()}.`);
+        }
+        await this.checkBackend(project, this.config.makeFinderLLM !== undefined);
+        return project.settings.backend === "claude-code" ? this.claudeCodeLoop(project) : apiLoop(this.config.makeFinderLLM?.(project) ?? this.claudeLLM(project));
+      },
+      planLimit: (resetsAt) => this.pause(resetsAt + this.resumeMarginMs),
+    });
+  }
 
   async start(projectId: string, featureId: string, mode: RunMode): Promise<RunMeta> {
     const project = this.projects.get(projectId);
@@ -174,16 +140,7 @@ export class RunManager {
       throw new RunRequestError(`Demo mode replays a scripted run of ${DEMO.feature} in project ${DEMO.project} only`);
     }
     const claudeCode = mode === "claude" && project.settings.backend === "claude-code";
-    if (claudeCode) {
-      if (!this.config.loopbackOnly) throw new RunRequestError(NOT_LOOPBACK_MESSAGE);
-      if (!this.config.makeClaudeCodeLoop) {
-        // Free: `claude --version` and `claude auth status`, no model call.
-        const status = await claudeCodeStatus(this.config.claude ?? {});
-        if (!status.ok) throw new RunRequestError(`Claude mode: ${status.message}`);
-      }
-    } else if (mode === "claude" && !this.config.makeLLM && !(await claudeCredentialSource())) {
-      throw new RunRequestError(`Claude mode: ${NO_CREDENTIALS_MESSAGE}`);
-    }
+    if (mode === "claude") await this.checkBackend(project, this.config.makeLLM !== undefined);
     // A run on existing code starts from the commit checked out now. The built-in demo is a
     // script for an empty src/, so it stays one.
     const scriptedDemo = mode === "demo" && !this.config.makeLLM;
@@ -195,7 +152,7 @@ export class RunManager {
         throw new RunRequestError(`Couldn't read the project's commit: ${(e as Error).message}`);
       }
     }
-    const toolchain = await this.toolchainFor(project, base.baseCommit);
+    const toolchain = await this.toolchains.forRun(project, base.baseCommit);
     const loop = claudeCode ? this.claudeCodeLoop(project) : apiLoop(this.llmFor(mode, project, feature));
     const constitution = findConstitution(project.root);
     const meta = await this.store.create({
@@ -205,6 +162,7 @@ export class RunManager {
       mode,
       model: loop.model,
       toolchain: toolchain.name,
+      ...(toolchain.found ? { toolchainFound: true as const } : {}),
       ...(mode === "claude" ? { backend: loop.backend } : {}),
       ...(claudeCode && this.paused() ? { waitingUntil: this.pausedUntil! } : {}),
       limits: { iterations: project.settings.maxIterations, tokens: project.settings.tokenBudget },
@@ -297,6 +255,10 @@ export class RunManager {
     return this.queueStatus();
   }
 
+  private get resumeMarginMs(): number {
+    return this.config.resumeMarginMs ?? 60_000;
+  }
+
   private paused(): boolean {
     return this.pausedUntil !== undefined && Date.now() < this.pausedUntil;
   }
@@ -327,103 +289,26 @@ export class RunManager {
     return i < 0 ? undefined : this.queue.splice(i, 1)[0];
   }
 
-  /**
-   * The name of the toolchain a run uses. With "auto" it's the one that fits the project's files at
-   * the base commit. When none does, the request is refused, before a run exists.
-   */
-  private async toolchainFor(project: Project, baseCommit: string | undefined): Promise<PickedToolchain> {
-    const { toolchain, exclude, acceptanceDir } = project.settings;
-    // From an empty src/. That includes the built-in demo in a project whose toolchain is for its own code.
-    if (!baseCommit) return { name: Object.hasOwn(toolchains, toolchain) ? toolchain : typescriptVitest.name };
-    if (project.described) return { name: toolchain, onProject: describedToolchain(project.described) };
-    if (toolchain !== AUTO_TOOLCHAIN) return { name: toolchain, onProject: projectToolchains[toolchain]! }; // checked when the projects were loaded
-    const files = new Set(await commitFiles(project.root, baseCommit, exclude));
-    const found = await detectToolchain({ files, acceptanceDir, read: (path) => commitFile(project.root, baseCommit, path) });
-    if (found.problem !== undefined) throw new RunRequestError(found.problem);
-    return { name: found.toolchain.name, onProject: found.toolchain };
-  }
-
-  /** The last try of a project's toolchain since the server started, if any. */
-  toolchainTry(projectId: string): ToolchainTry | undefined {
-    return this.tries.get(projectId);
-  }
-
-  /**
-   * Checks a project's described toolchain at the commit checked out now, without a model
-   * (tryToolchain). Returns at once; toolchainTry has the checks as they finish.
-   */
-  async tryToolchain(projectId: string): Promise<ToolchainTry> {
-    const project = this.projects.get(projectId);
-    if (!project) throw new RunRequestError(`Unknown project ${projectId}`);
-    const { described } = project;
-    if (!described) throw new RunRequestError("This project doesn't describe its own toolchain, so there's nothing to try. The built-in ones are tested with specloop.");
-    const last = this.tries.get(projectId);
-    if (last && (last.state === "queued" || last.state === "running")) return last;
-    const status: ToolchainTry = {
-      state: "queued",
-      toolchain: described.name,
-      commit: await headCommit(project.root),
-      sandbox: this.config.sandbox === "docker" ? "docker" : "local",
-      createdAt: Date.now(),
-      checks: [],
-      samples: described.samples !== undefined,
-    };
-    this.tries.set(projectId, status);
-    this.tryQueue.push(async () => {
-      status.state = "running";
-      const toolchain = describedToolchain(described);
-      const baseDir = await mkdtemp(join(tmpdir(), "specloop-base-"));
-      try {
-        const baseFiles = await snapshotCommit(project.root, status.commit, baseDir, project.settings.exclude);
-        const image = await toolchain.image({ dir: baseDir, files: baseFiles }, { node: project.settings.node });
-        const result = await tryToolchain({
-          description: described,
-          baseDir,
-          baseFiles,
-          acceptanceDir: project.settings.acceptanceDir,
-          suiteTimeoutMs: project.settings.suiteTimeoutSec * 1000,
-          install: () => this.installDeps(toolchain, image, baseDir, baseFiles),
-          executor: (deps) => this.projectExecutor(toolchain, image, deps),
-          onCheck: (c) => status.checks.push(c),
-        });
-        if (result.suite) status.suite = result.suite;
-        status.state = result.ok ? "passed" : "failed";
-      } catch (e) {
-        status.error = e instanceof Error ? e.message : String(e);
-        status.state = "failed";
-      } finally {
-        status.endedAt = Date.now();
-        await rm(baseDir, { recursive: true, force: true });
-      }
-    });
-    void this.pump();
-    return status;
-  }
-
-  /** A project's dependencies at a commit, from the cache or installed now, with network access. */
-  private installDeps(toolchain: ProjectToolchain, image: string, baseDir: string, baseFiles: readonly string[]): Promise<Deps & { cached: boolean }> {
-    const docker = this.config.sandbox === "docker";
-    return prepareDeps({
-      recipe: toolchain.deps,
-      snapshotDir: baseDir,
-      files: baseFiles,
-      cacheDir: this.config.depsCacheDir ?? join(tmpdir(), "specloop-deps"),
-      image: docker ? image : "local",
-      install: this.config.makeInstaller?.(image) ?? (docker ? dockerInstaller(image) : localInstaller()),
-    });
-  }
-
-  /** The sandbox a project's commands run in, without network access. */
-  private projectExecutor(toolchain: ProjectToolchain, image: string, deps: Deps): Executor {
-    const { env } = toolchain;
-    return this.config.sandbox === "docker"
-      ? new DockerExecutor({ image, linkDeps: false, readOnly: deps.paths, writable: deps.scratch, env })
-      : new LocalExecutor(this.config.localDepsDir, env);
+  /** Refuses a request when the project's backend can't be used. No model calls. `fake`: tests bring their own model. */
+  private async checkBackend(project: Project, fake: boolean): Promise<void> {
+    if (project.settings.backend === "claude-code") {
+      if (!this.config.loopbackOnly) throw new RunRequestError(NOT_LOOPBACK_MESSAGE);
+      if (this.config.makeClaudeCodeLoop) return;
+      // Free: `claude --version` and `claude auth status`.
+      const status = await claudeCodeStatus(this.config.claude ?? {});
+      if (!status.ok) throw new RunRequestError(`Claude mode: ${status.message}`);
+    } else if (!fake && !(await claudeCredentialSource())) {
+      throw new RunRequestError(`Claude mode: ${NO_CREDENTIALS_MESSAGE}`);
+    }
   }
 
   private llmFor(mode: RunMode, project: Project, feature: Feature): LLM {
     if (this.config.makeLLM) return this.config.makeLLM(mode, project, feature);
     if (mode === "demo") return slugifyDemo(this.config.demoDelayMs);
+    return this.claudeLLM(project);
+  }
+
+  private claudeLLM(project: Project): LLM {
     return new ClaudeLLM({ model: project.settings.model, effort: project.settings.effort });
   }
 
@@ -441,9 +326,9 @@ export class RunManager {
     if (this.active) return this.active;
     this.active = (async () => {
       for (;;) {
-        const check = this.tryQueue.shift();
-        const run = check ? undefined : this.next();
-        if (check) await check();
+        const job = this.jobs.shift();
+        const run = job ? undefined : this.next();
+        if (job) await job();
         else if (run) await this.execute(run);
         else break;
       }
@@ -465,7 +350,7 @@ export class RunManager {
     await this.store.update(id, { state: "running", startedAt: Date.now(), waitingUntil: undefined });
     let prepared: Prepared | undefined;
     try {
-      if (meta.code === "project") prepared = await this.prepareProject(meta, project, feature, toolchain.onProject!);
+      if (meta.code === "project") prepared = await this.prepareProject(meta, project, feature, toolchain);
       const result = await runFeature({
         loop,
         executor: prepared?.executor ?? this.executorFor(meta.mode),
@@ -505,7 +390,7 @@ export class RunManager {
         ...(result.resetsAt ? { resetsAt: result.resetsAt } : {}),
       });
       if (result.status === "rate-limited" && meta.backend === "claude-code" && result.resetsAt) {
-        await this.pause(result.resetsAt + (this.config.resumeMarginMs ?? 60_000));
+        await this.pause(result.resetsAt + this.resumeMarginMs);
       }
     } catch (e) {
       await this.store.flush(id);
@@ -524,7 +409,8 @@ export class RunManager {
    * A run on existing code: the project's files at the run's commit, its dependencies (installed
    * once per lockfile, with network access, before any agent starts), and the sandbox to run in.
    */
-  private async prepareProject(meta: RunMeta, project: Project, feature: Feature, toolchain: ProjectToolchain): Promise<Prepared> {
+  private async prepareProject(meta: RunMeta, project: Project, feature: Feature, picked: PickedToolchain): Promise<Prepared> {
+    const toolchain = picked.onProject!;
     const s = project.settings;
     const emit = (e: Record<string, unknown>) => this.store.append(meta.id, { at: Date.now(), ...e } as RunEvent);
     const seconds = (since: number) => Math.round((Date.now() - since) / 1000);
@@ -536,17 +422,17 @@ export class RunManager {
 
       t = Date.now();
       const image = await toolchain.image({ dir: baseDir, files: baseFiles }, { node: s.node });
-      const deps = await this.installDeps(toolchain, image, baseDir, baseFiles);
+      const deps = await this.toolchains.installDeps(toolchain, image, baseDir, baseFiles);
       await emit({ type: "prepare", step: "dependencies", cached: deps.cached, seconds: seconds(t) });
 
-      const executor = this.projectExecutor(toolchain, image, deps);
+      const executor = this.toolchains.executor(toolchain, image, deps);
       const run: ProjectRun = {
         toolchain,
         baseDir,
         baseFiles,
         deps,
         featureId: feature.id,
-        acceptanceDir: s.acceptanceDir,
+        acceptanceDir: picked.acceptanceDir,
         checks: s.checks,
         protect: s.protect,
         specsDir: project.specsDir,

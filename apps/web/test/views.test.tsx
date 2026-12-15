@@ -1,8 +1,9 @@
 import type { Clause } from "@specloop/core";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { ApiError, OfflineError, type ProjectDetail, type ProjectToolchain, type RunMeta, type StoredEvent, type ToolchainTry } from "../src/api.js";
-import { SettingsList, ToolchainView } from "../src/pages/projects.js";
+import { ApiError, OfflineError, type ProjectDetail, type ProjectToolchain, type RunMeta, type StoredEvent, type ToolchainSearch, type ToolchainTry } from "../src/api.js";
+import { SettingsList } from "../src/pages/projects.js";
+import { ToolchainView } from "../src/pages/toolchain.js";
 import { ErrorCard } from "../src/components/ui.js";
 import { versionsFor } from "../src/pages/code.js";
 import { testFileFor } from "../src/pages/clause-drawer.js";
@@ -297,7 +298,7 @@ describe("runs on a project's existing code", () => {
     } satisfies ProjectDetail;
     const html = text(renderToStaticMarkup(<SettingsList p={p} />));
     expect(html).toContain("Builds on the project's code at HEAD");
-    expect(html).toContain("Toolchain auto · picked from the project's files");
+    expect(html).toContain("Toolchain auto · found by Claude, or picked from the project's files");
     expect(html).toContain("Acceptance tests tests/acceptance/<feature>/");
   });
 });
@@ -312,9 +313,13 @@ describe("toolchain panel", () => {
     testFiles: ["test_*.py"],
   };
   const done: ToolchainTry = { state: "passed", toolchain: "python-pytest", commit: "0123456789", sandbox: "docker", createdAt: 1, endedAt: 2, checks: [{ id: "install", title: "The install works", ok: true, detail: "It left .venv." }], suite: { passed: 3, failed: 0, failing: [] }, samples: true };
+  const nothing = () => {};
+  const view = (over: Partial<ProjectToolchain>, error?: Error) => {
+    const t: ProjectToolchain = { toolchain: "auto", source: "none", name: null, description: null, found: null, try: null, search: null, cannotFind: null, tokenLimit: 500_000, ...over };
+    return renderToStaticMarkup(<ToolchainView t={t} actions={{ try: nothing, find: nothing, approve: nothing, stop: nothing }} error={error} />);
+  };
   const show = (last: ToolchainTry | null, error?: Error) => {
-    const t: ProjectToolchain = { toolchain: "python-pytest", description, try: last };
-    return renderToStaticMarkup(<ToolchainView t={t} start={() => {}} error={error} />);
+    return view({ source: "settings", toolchain: "python-pytest", description, try: last }, error);
   };
 
   it("shows what will run before the first try", () => {
@@ -340,5 +345,104 @@ describe("toolchain panel", () => {
     expect(text(show({ ...done, sandbox: "local" }))).toContain("not in python:3.12-slim-bookworm");
     expect(text(show({ ...done, state: "failed", checks: [], error: "bad object" }))).toContain("Stopped 01234567");
     expect(text(show(null, new OfflineError()))).toContain(new OfflineError().message);
+  });
+
+  const search: ToolchainSearch = {
+    id: "s",
+    state: "approval",
+    commit: "0123456789",
+    model: "claude-opus-5-5",
+    backend: "api",
+    createdAt: 1,
+    round: 1,
+    proposal: { id: "p1", description, pinnedBy: "uv.lock", basedOn: [{ file: "uv.lock", shows: "the versions" }, { file: ".github/workflows/ci.yml", shows: "CI runs uv sync" }], officialImage: true },
+    checks: [],
+    tokens: { input: 90_000, output: 4_000 },
+    log: [
+      { at: 1, type: "reading", round: 1 },
+      { at: 2, type: "tool", name: "read_file", target: "pyproject.toml", ok: true },
+      { at: 3, type: "tool", name: "list_files", target: "", ok: true },
+      { at: 4, type: "proposed", round: 1, image: description.image, install: description.install.command },
+    ],
+  };
+  const approved = { at: 5, type: "approved", image: description.image, install: "pip install ." } as const;
+
+  it("offers to find one, says what that uses, and why it can't", () => {
+    const html = view({});
+    expect(html).toContain(">Find the toolchain</button>");
+    expect(text(html)).toContain("up to 500,000 tokens");
+    const cannot = view({ cannotFind: "Finding a toolchain needs Docker." });
+    expect(text(cannot)).toContain("Finding a toolchain needs Docker.");
+    expect(cannot).not.toContain("<button");
+    // A built-in toolchain that fits needs none of this.
+    expect(view({ source: "built-in", name: "typescript-vitest", cannotFind: "It fits." })).toBe("");
+  });
+
+  it("asks for approval with the exact image and install, and what they're based on", () => {
+    const html = text(view({ search }));
+    for (const s of [
+      "Waiting for your approval",
+      "Claude Opus 5.5 · 94,000 tokens",
+      "Nothing of this has run yet",
+      "official · python:3.12-slim-bookworm",
+      "Install, with network access uv sync --frozen",
+      "uv.lock : the versions (pins the versions)",
+      ".github/workflows/ci.yml : CI runs uv sync",
+      "The project's tests pytest",
+      "Approve and check",
+      "Don't use it",
+    ])
+      expect(html).toContain(s);
+    expect(html).not.toContain("changed what you approved");
+
+    const other = text(
+      view({
+        search: {
+          ...search,
+          notice: "Docker isn't available.",
+          proposal: { ...search.proposal!, officialImage: false },
+          log: [...search.log, approved, { at: 6, type: "tried", round: 1, passed: 0, failed: ["The install works"], why: "No module named wheel" }],
+        },
+      }),
+    );
+    expect(other).toContain("not one of Docker's official images");
+    expect(other).toContain("Claude changed what you approved before, because this check failed: The install works. No module named wheel");
+    expect(other).toContain("Docker isn't available. Approve to try it again.");
+  });
+
+  it("shows what a search is doing, and how it failed", () => {
+    const reading = view({ search: { ...search, state: "reading" } });
+    expect(text(reading)).toContain("Claude started reading the project read pyproject.toml listed the project proposal 1 on python:3.12-slim-bookworm");
+    expect(reading).toContain(">Stop</button>");
+    expect(text(view({ search: { ...search, state: "trying", checks: done.checks } }))).toContain("✓ The install works");
+
+    const failed = view({ search: { ...search, state: "failed", error: "None of Claude's 4 proposals passed.", checks: [{ id: "suite", title: "The project's tests run", ok: false, detail: "no report" }] } });
+    expect(text(failed)).toContain("None of Claude's 4 proposals passed.");
+    expect(text(failed)).toContain("The project's tests run · failed no report");
+    expect(text(failed)).toContain('"toolchain": {');
+    expect(failed).toContain(">Search again</button>");
+  });
+
+  it("shows a found toolchain, and a new search next to it", () => {
+    const found = { image: `${description.image}@sha256:abc`, basedOn: search.proposal!.basedOn, pinnedBy: "uv.lock", commit: "0123456789", savedAt: Date.now(), model: "claude-opus-5-5" };
+    const t = { source: "found", name: description.name, description, found, try: done } as const;
+    const html = view({ ...t, search: { ...search, state: "found" } });
+    expect(text(html)).toContain("Found by Claude Opus 5.5 at 01234567 , just now.");
+    expect(html).toContain("python:3.12-slim-bookworm@sha256:abc");
+    expect(html).toContain(">Find again</button>");
+    expect(text(html)).not.toContain("Finding the toolchain again");
+    const again = view({ ...t, search });
+    expect(text(again)).toContain("Finding the toolchain again Waiting for your approval");
+    expect(again).not.toContain(">Find again</button>");
+  });
+
+  it("points a run whose project stopped working to its toolchain", () => {
+    const blocked: StoredEvent[] = [{ seq: 1, at: 1, type: "blocked", issues: [{ level: "error", code: "project-suite", message: "The report .specloop/suite.xml isn't there." }] }];
+    const run = { code: "project" as const, state: "blocked" as const, baseCommit: "4fcd2701e3b", toolchain: "python-pytest" };
+    const html = text(renderToStaticMarkup(<Outcome meta={meta({ ...run, toolchainFound: true })} view={deriveRun(blocked)} />));
+    expect(html).toContain("The project's tests didn't run The report .specloop/suite.xml isn't there.");
+    expect(html).toContain("let Claude find its toolchain again. Open the project");
+    expect(text(renderToStaticMarkup(<Outcome meta={meta(run)} view={deriveRun(blocked)} />))).not.toContain("let Claude find");
+    expect(text(renderToStaticMarkup(<Outcome meta={meta({ ...run, state: "crashed", error: "Installing failed", toolchainFound: true })} view={deriveRun([])} />))).toContain("Installing failed");
   });
 });

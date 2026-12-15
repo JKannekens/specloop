@@ -10,9 +10,12 @@ import {
   claudeCodeStatus,
   ClaudeCodeLoop,
   demoFiles,
+  EXAMPLE_TOOLCHAIN,
   fileTools,
+  FINDER_SYSTEM,
   finishTool,
   olderVersion,
+  proposeToolchain,
   runFeature,
   startCheckProblems,
   ToolServer,
@@ -122,6 +125,20 @@ describe("ClaudeCodeLoop", () => {
     expect(call!.prompt).toBe("Build it.");
     expect(call!.system).toBe("You are the builder.");
     await ws.dispose();
+  });
+
+  it("finds a toolchain, with only the tools that read and propose", async () => {
+    await writeFile(join(dir, "uv.lock"), "version = 1\n");
+    const propose = (basedOn: object[]) => ({ call: "propose_toolchain", input: { toolchain: { ...EXAMPLE_TOOLCHAIN, install: { ...EXAMPLE_TOOLCHAIN.install, inputs: ["uv.lock"] } }, pinnedBy: "uv.lock", basedOn } });
+    const { loop, recorded } = await fake({ steps: [{ call: "read_file", input: { path: "uv.lock" } }, propose([]), propose([{ file: "uv.lock", shows: "the versions" }])] });
+    const result = await proposeToolchain({ loop, budget: new Budget(1e6), baseDir: dir, baseFiles: ["uv.lock"] });
+    expect(result.proposal).toMatchObject({ pinnedBy: "uv.lock", description: { name: "python-pytest", samples: EXAMPLE_TOOLCHAIN.samples } });
+    expect(result.agent.toolCalls).toEqual([
+      { name: "read_file", ok: true },
+      { name: "propose_toolchain", ok: false },
+      { name: "propose_toolchain", ok: true },
+    ]);
+    expect((await recorded())[0]!.system).toBe(FINDER_SYSTEM);
   });
 
   it("starts Claude Code with no built-in tools, no prompts and none of the user's setup", async () => {

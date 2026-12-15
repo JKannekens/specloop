@@ -667,8 +667,8 @@ A caller keeps a number within a range.
     expect((await app.inject(`/runs/${start.json().id}`)).json()).toMatchObject({ state: "passed", result: { passed: 1, total: 1, regressions: 0, changed: 1 } });
 
     // Built-in toolchains have nothing to try.
-    expect((await post("examples")).json()).toEqual({ error: expect.stringContaining("doesn't describe its own toolchain") });
-    expect((await app.inject("/projects/examples/toolchain")).json()).toEqual({ toolchain: "typescript-vitest", description: null, try: null });
+    expect((await post("examples")).json()).toEqual({ error: expect.stringContaining("has no toolchain of its own") });
+    expect((await app.inject("/projects/examples/toolchain")).json()).toMatchObject({ toolchain: "typescript-vitest", source: "built-in", description: null, try: null });
     expect([(await post("nope")).statusCode, (await app.inject("/projects/nope/toolchain")).statusCode]).toEqual([404, 404]);
   });
 

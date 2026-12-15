@@ -161,16 +161,17 @@ By default a run starts from an empty `src/`, which suits a new, self-contained 
    identity, with a `Generated-by: specloop run <id>` trailer. Merge the branch or open a pull
    request from it.
 
-**The toolchain.** With `auto`, a run uses the toolchain that fits the project's files at its commit,
-and records it as `toolchain`. `typescript-vitest` fits a project that lists `vitest` in its
+**The toolchain.** With `auto`, a run uses the toolchain Claude found for the project, or else the
+built-in one that fits the project's files at its commit. It's recorded as `toolchain`, with
+`toolchainFound: true` for a found one. `typescript-vitest` fits a project that lists `vitest` in its
 `package.json`, at the root or in the package its acceptance tests are in. If none fits, `POST /runs`
 answers `400` with the reason and no run is created. Set `toolchain` by name to skip the check.
 
-For any other language or test runner, [describe the toolchain](../../docs/toolchains.md) in `toolchain`.
-**Try** on the project page (or `POST /projects/:project/toolchain/try`) checks the description on the
-project without a model. The description decides the image, the install, the test files and the test
-commands, so what this section says about Node and vitest doesn't apply. Next, Claude writes the
-description for you ([design](../../docs/design/stacks.md)).
+For any other language or test runner, press **Find the toolchain** on the project page. Claude reads the
+project, you approve the image and the install command, and specloop checks the result before any run
+uses it. Or describe the toolchain yourself in `toolchain`. [The guide](../../docs/toolchains.md) covers
+both. The toolchain then decides the image, the install, the test files and the test commands, so what
+this section says about Node and vitest doesn't apply.
 
 Project mode needs `root` to be in a git repository with a commit. For `typescript-vitest`, Docker
 uses `node:<major>-bookworm-slim`; the local sandbox installs and runs on the host. Everything an
@@ -200,9 +201,12 @@ The eval cases work as a project too:
 | Method | Path                               | What it does                                                    |
 | ------ | ---------------------------------- | --------------------------------------------------------------- |
 | GET    | `/projects`                        | Projects with their toolchain, feature count and latest run      |
-| GET    | `/projects/:project`               | Settings (defaults filled in), where each came from (`sources`: `project`, `env` or `default`) and the constitution's path, if any |
-| GET    | `/projects/:project/toolchain`     | The toolchain's name, its description if the project has its own, and the last try since the server started |
-| POST   | `/projects/:project/toolchain/try` | Check that description: install, run the project's tests and the samples → `202`. Waits for the current run, goes before queued ones. `400` for a built-in toolchain |
+| GET    | `/projects/:project`               | Settings (defaults filled in), where each came from (`sources`: `project`, `env`, `toolchain` or `default`) and the constitution's path, if any |
+| GET    | `/projects/:project/toolchain`     | The toolchain the next run uses and its `source` (`settings`, `found`, `built-in` or `none`), its description and last try, the last `search`, and `cannotFind`: why Claude can't look for one |
+| POST   | `/projects/:project/toolchain/try` | Check a described or found toolchain: install, run the project's tests and the samples → `202`. Waits for the current run, goes before queued ones. `400` for a built-in toolchain |
+| POST   | `/projects/:project/toolchain/find` | Let Claude work it out → `202` and the search. **Uses the model.** Then it waits in state `approval` |
+| POST   | `/projects/:project/toolchain/approve` | `{ "proposal": "<id>" }`: approve that proposal's image and install command, and check it → `202`. `409` if it isn't the last proposal |
+| POST   | `/projects/:project/toolchain/stop` | End the search, or turn the proposal down → `202`. `409` if there is none |
 | GET    | `/projects/:project/features`      | Feature folders with counts and a `blocked` flag                 |
 | GET    | `/projects/:project/features/:id`  | Parsed spec, plan, tasks and validation issues                   |
 | POST   | `/runs`                            | `{ "project": "examples", "feature": "002-slugify", "mode": "demo" }` → `202` and the run |
@@ -305,7 +309,7 @@ TypeScript types: `RunEvent` from `@specloop/agents`, `RunMeta` and `StoredEvent
 | Variable                  | Default                  |                                          |
 | ------------------------- | ------------------------ | ---------------------------------------- |
 | `PORT`, `HOST`            | `4317`, `127.0.0.1`      | Localhost only by default                |
-| `SPECLOOP_WEB_ORIGIN`     | `http://localhost:5173`  | Browser origin allowed by CORS (Vite)    |
+| `SPECLOOP_WEB_ORIGIN`     | `http://localhost:5173`  | Browser origin allowed by CORS (Vite). A `POST` from any other origin gets `403` |
 | `SPECLOOP_PROJECTS`       | `.specloop/projects.json` | The projects file (see Projects)         |
 | `SPECLOOP_FEATURES_DIR`   | `examples/`              | Features of the `examples` project when there is no projects file |
 | `SPECLOOP_RUNS_DIR`       | `.specloop/runs/`        | Where runs and events are stored         |
@@ -315,6 +319,7 @@ TypeScript types: `RunEvent` from `@specloop/agents`, `RunMeta` and `StoredEvent
 | `SPECLOOP_BACKEND`        | `api`                    | `api` or `claude-code`, for projects that don't set `backend` |
 | `SPECLOOP_CLAUDE_BIN`     | `claude`                 | The Claude Code binary, for the claude-code backend |
 | `SPECLOOP_DEPS_DIR`       | `.specloop/deps/`        | Installed dependencies of projects with `"code": "project"`, one entry per lockfile |
+| `SPECLOOP_TOOLCHAINS_DIR` | `.specloop/toolchains/`  | Toolchains Claude found and the installs you approved, one file per project |
 | `ANTHROPIC_API_KEY`       |                          | Optional: overrides the `ant auth login` profile |
 | `ANTHROPIC_PROFILE`       | CLI's active profile     | Which `ant` profile to use               |
 

@@ -27,6 +27,8 @@ export interface RunMeta {
   model?: string;
   /** The language and test runner the run used. Missing on older runs, which all used typescript-vitest. */
   toolchain?: string;
+  /** Claude found that toolchain, so it can be found again when it stops fitting. */
+  toolchainFound?: true;
   /** Which agent loop ran the agents. Missing on demo runs and older runs, which ran on the API. */
   backend?: "api" | "claude-code";
   /** A rate-limited run: when the Claude plan's limit resets (epoch ms), if known. */
@@ -82,8 +84,8 @@ export interface RunSettings {
   acceptanceDir?: string;
 }
 
-/** Where a setting's value came from: `.specloop/projects.json`, a server env var, or the package default. */
-export type SettingSource = "project" | "env" | "default";
+/** Where a setting's value came from: `.specloop/projects.json`, a server env var, the toolchain Claude found, or the package default. */
+export type SettingSource = "project" | "env" | "toolchain" | "default";
 
 export interface ProjectSummary {
   id: string;
@@ -112,6 +114,14 @@ export interface ToolchainDescription {
   suite: { run: string; report: string };
   acceptance: { run: string; report: string };
   testFiles: string[];
+  protect?: string[];
+}
+
+export interface ToolchainCheck {
+  id: string;
+  title: string;
+  ok: boolean;
+  detail: string;
 }
 
 export interface ToolchainTry {
@@ -121,18 +131,61 @@ export interface ToolchainTry {
   sandbox: "docker" | "local";
   createdAt: number;
   endedAt?: number;
-  checks: { id: string; title: string; ok: boolean; detail: string }[];
+  checks: ToolchainCheck[];
   suite?: { passed: number; failed: number; failing: string[] };
   samples: boolean;
   error?: string;
 }
 
+/** What was read or run for a proposal, and what for the person who approves it. */
+export interface ToolchainSource {
+  /** The file that pins the versions. Missing when there's nothing to install. */
+  pinnedBy?: string;
+  basedOn: { file: string; shows: string }[];
+}
+
+export type ToolchainSearchEvent = { at: number } & (
+  | { type: "reading"; round: number }
+  | { type: "tool"; name: string; target: string; ok: boolean }
+  | { type: "proposed"; round: number; image: string; install: string | null }
+  | { type: "approved"; image: string; install: string | null }
+  | { type: "tried"; round: number; passed: number; failed: string[]; why?: string }
+);
+
+/** Claude working out a project's toolchain. "approval": it waits for you. */
+export interface ToolchainSearch {
+  id: string;
+  state: "queued" | "reading" | "approval" | "trying" | "found" | "failed" | "stopped" | "interrupted";
+  commit: string;
+  model: string;
+  backend: "api" | "claude-code";
+  createdAt: number;
+  endedAt?: number;
+  round: number;
+  proposal?: ToolchainSource & { id: string; description: ToolchainDescription; officialImage: boolean };
+  checks: ToolchainCheck[];
+  tokens: { input: number; output: number };
+  log: ToolchainSearchEvent[];
+  error?: string;
+  notice?: string;
+}
+
+/** Keep in step with ToolchainStatus in apps/server/src/toolchains.ts. */
 export interface ProjectToolchain {
   toolchain: string;
+  /** Where the next run's toolchain comes from. "none": a run would be refused. */
+  source: "settings" | "found" | "built-in" | "none";
+  name: string | null;
   /** Null when the project uses a built-in toolchain. */
   description: ToolchainDescription | null;
-  /** The last try since the server started. */
+  /** Set when Claude found it. `image` has its digest. */
+  found: (ToolchainSource & { image: string; commit: string; savedAt: number; model: string }) | null;
+  /** The last try. */
   try: ToolchainTry | null;
+  search: ToolchainSearch | null;
+  /** Why Claude can't look for one, or null when it can. */
+  cannotFind: string | null;
+  tokenLimit: number;
 }
 
 export interface FeatureSummary {
@@ -194,8 +247,18 @@ export const api = {
   projects: () => json<ProjectSummary[]>("/projects"),
   project: (id: string) => json<ProjectDetail>(`/projects/${enc(id)}`),
   toolchain: (id: string) => json<ProjectToolchain>(`/projects/${enc(id)}/toolchain`),
-  /** Check the project's described toolchain. No model calls. */
+  /** Check the project's own toolchain. No model calls. */
   tryToolchain: (id: string) => json<ToolchainTry>(`/projects/${enc(id)}/toolchain/try`, { method: "POST" }),
+  /** Let Claude work out the toolchain. It reads the project, then waits for approveToolchain. */
+  findToolchain: (id: string) => json<ToolchainSearch>(`/projects/${enc(id)}/toolchain/find`, { method: "POST" }),
+  /** Approve one proposal's image and install command, which then run. */
+  approveToolchain: (id: string, proposal: string) =>
+    json<ToolchainSearch>(`/projects/${enc(id)}/toolchain/approve`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ proposal }),
+    }),
+  stopToolchain: (id: string) => json<ToolchainSearch>(`/projects/${enc(id)}/toolchain/stop`, { method: "POST" }),
   features: (project: string) => json<FeatureSummary[]>(`/projects/${enc(project)}/features`),
   feature: (project: string, id: string) => json<Feature>(`/projects/${enc(project)}/features/${enc(id)}`),
   runs: (project?: string) => json<RunMeta[]>(project ? `/runs?project=${enc(project)}` : "/runs"),

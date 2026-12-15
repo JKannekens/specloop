@@ -56,6 +56,8 @@ const runs = new RunManager(store, projects, {
   claude: { bin: env.SPECLOOP_CLAUDE_BIN || "claude" },
   // Runs on existing code: each project's installed dependencies, one entry per lockfile.
   depsCacheDir: env.SPECLOOP_DEPS_DIR ?? join(repoRoot, ".specloop", "deps"),
+  // Toolchains Claude found, with what you approved for each project.
+  toolchainsDir: env.SPECLOOP_TOOLCHAINS_DIR ?? join(repoRoot, ".specloop", "toolchains"),
   loopbackOnly: ["127.0.0.1", "::1", "localhost"].includes(host),
 });
 

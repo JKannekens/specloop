@@ -81,55 +81,20 @@ const MAX_LINES = 2000;
 const MAX_SEARCH_FILE_BYTES = 1024 * 1024;
 
 /**
- * File tools for a run on a project's existing code: the agent can read the whole workspace, and
- * write (and, for the builder, delete) wherever `refusal` allows. `list_files` takes a folder,
- * `read_file` takes line ranges for long files, and `search` finds text across files, because a
- * real repository is too big to read whole. Paths written or deleted go into `touched`. `hidden`
- * files (installed dependencies) are only listed and searched when the agent names their folder.
+ * The tools that only read a project: `list_files` takes a folder, `read_file` takes line ranges
+ * for long files, and `search` finds text across files, because a real repository is too big to
+ * read whole. `hidden` files (installed dependencies) are only listed and searched when the agent
+ * names their folder.
  */
-export function projectFileTools(
-  ws: Workspace,
-  scope: {
-    refusal: (path: string) => string | undefined;
-    hidden?: (path: string) => boolean;
-    canDelete: boolean;
-    touched?: Set<string>;
-    writeHint: string;
-  },
-): Tool[] {
-  const refuse = (path: string) => {
-    const why = scope.refusal(path);
-    if (why) throw new ToolRefused(why);
-  };
+export function projectReadTools(ws: Workspace, hidden?: (path: string) => boolean): Tool[] {
   const listIn = async (dir: string) => {
     const files = await ws.list(dir).catch((e: unknown) => {
       if (e instanceof PathEscapeError) refuseEscapes(e);
       throw e;
     });
-    return scope.hidden && !scope.hidden(dir) ? files.filter((f) => !scope.hidden!(f)) : files;
+    return hidden && !hidden(dir) ? files.filter((f) => !hidden(f)) : files;
   };
-  const tools: Tool[] = [
-    {
-      name: "write_file",
-      description: `Create or overwrite a file. ${scope.writeHint} Always send the full file content.`,
-      input_schema: {
-        type: "object",
-        properties: {
-          path: { type: "string", description: "Path relative to the project root, e.g. src/index.ts" },
-          content: { type: "string" },
-        },
-        required: ["path", "content"],
-      },
-      async run(input) {
-        const path = str(input, "path");
-        const content = str(input, "content");
-        refuse(path);
-        if (content.length > MAX_FILE_BYTES) throw new ToolError("File too large");
-        await ws.write(path, content).catch(refuseEscapes);
-        scope.touched?.add(path);
-        return `Wrote ${path} (${content.split("\n").length} lines)`;
-      },
-    },
+  return [
     {
       name: "read_file",
       description: `Read a file in the project. For a long file, pass from and to (line numbers, from 1) to read part of it; without them you get the first ${MAX_LINES} lines.`,
@@ -203,6 +168,51 @@ export function projectFileTools(
         return out.length ? out.join("\n") : "(no matches)";
       },
     },
+  ];
+}
+
+/**
+ * File tools for a run on a project's existing code: the agent can read the whole workspace, and
+ * write (and, for the builder, delete) wherever `refusal` allows. Paths written or deleted go into
+ * `touched`. `hidden` is as in projectReadTools.
+ */
+export function projectFileTools(
+  ws: Workspace,
+  scope: {
+    refusal: (path: string) => string | undefined;
+    hidden?: (path: string) => boolean;
+    canDelete: boolean;
+    touched?: Set<string>;
+    writeHint: string;
+  },
+): Tool[] {
+  const refuse = (path: string) => {
+    const why = scope.refusal(path);
+    if (why) throw new ToolRefused(why);
+  };
+  const tools: Tool[] = [
+    {
+      name: "write_file",
+      description: `Create or overwrite a file. ${scope.writeHint} Always send the full file content.`,
+      input_schema: {
+        type: "object",
+        properties: {
+          path: { type: "string", description: "Path relative to the project root, e.g. src/index.ts" },
+          content: { type: "string" },
+        },
+        required: ["path", "content"],
+      },
+      async run(input) {
+        const path = str(input, "path");
+        const content = str(input, "content");
+        refuse(path);
+        if (content.length > MAX_FILE_BYTES) throw new ToolError("File too large");
+        await ws.write(path, content).catch(refuseEscapes);
+        scope.touched?.add(path);
+        return `Wrote ${path} (${content.split("\n").length} lines)`;
+      },
+    },
+    ...projectReadTools(ws, scope.hidden),
   ];
   if (scope.canDelete) {
     tools.push({

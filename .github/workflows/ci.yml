@@ -50,3 +50,7 @@ jobs:
         run: pnpm --filter @specloop/agents exec vitest run test/stacks.test.ts
         env:
           SPECLOOP_DOCKER: "1"
+      - name: Find a toolchain with a scripted agent
+        run: pnpm --filter @specloop/server exec vitest run test/toolchains.test.ts
+        env:
+          SPECLOOP_DOCKER: "1"

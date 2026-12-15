@@ -6,6 +6,7 @@ export * from "./workspace.js";
 export * from "./glob.js";
 export * from "./project.js";
 export * from "./deps.js";
+export * from "./images.js";
 
 /** A workspace plus a way to run commands in it. */
 export class Sandbox {
