@@ -1,10 +1,10 @@
-import { useState } from "react";
-import { api, type ProjectDetail, type ProjectSummary, type ProjectToolchain, type RunSettings, type SettingSource } from "../api.js";
+import { api, type ProjectDetail, type ProjectSummary, type RunSettings, type SettingSource } from "../api.js";
 import { Layout, lastProject } from "../components/layout.js";
 import { ErrorCard, Loading, StateChip } from "../components/ui.js";
 import { ago, num } from "../format.js";
 import { useLoad } from "../hooks.js";
 import { Link } from "../router.js";
+import { ToolchainPanel } from "./toolchain.js";
 
 export function ProjectsPage() {
   const projects = useLoad("projects", api.projects, { pollMs: 5000 });
@@ -114,7 +114,9 @@ function SourceTag({ setting, source }: { setting: keyof RunSettings; source: Se
       ? ["set for this project", "Set in .specloop/projects.json"]
       : source === "env"
         ? [`from ${ENV_VARS[setting] ?? "an env var"}`, "Set by an environment variable on the server"]
-        : ["default", "Not set for this project or by the server's environment, so the package default"];
+        : source === "toolchain"
+          ? ["from the toolchain", "The toolchain Claude found needs it"]
+          : ["default", "Not set for this project or by the server's environment, so the package default"];
   return (
     <span className="dim" style={{ fontSize: 12, marginRight: 10 }} title={title}>
       {label}
@@ -140,7 +142,7 @@ export function SettingsList({ p, compact }: { p: ProjectDetail; compact?: boole
       {row("Effort", "effort", s.effort)}
       {row("Max builds", "maxIterations", num(s.maxIterations))}
       {row("Token budget", "tokenBudget", num(s.tokenBudget))}
-      {row("Toolchain", "toolchain", s.toolchain === "auto" ? "auto · picked from the project's files" : s.toolchain)}
+      {row("Toolchain", "toolchain", s.toolchain === "auto" ? "auto · found by Claude, or picked from the project's files" : s.toolchain)}
       {s.code && row("Builds on", "code", s.code === "project" ? "the project's code at HEAD" : "an empty src/")}
       {s.code === "project" && s.acceptanceDir && row("Acceptance tests", "acceptanceDir", `${s.acceptanceDir}/<feature>/`)}
       {!compact && (
@@ -162,96 +164,5 @@ export function SettingsList({ p, compact }: { p: ProjectDetail; compact?: boole
         )}
       </p>
     </div>
-  );
-}
-
-/** The toolchain a project describes itself, with a button that checks it. Nothing for built-in toolchains. */
-export function ToolchainPanel({ id }: { id: string }) {
-  const [polling, setPolling] = useState(false);
-  const [error, setError] = useState<Error>();
-  const loaded = useLoad(`toolchain:${id}`, () => api.toolchain(id).then((t) => (setPolling(isTrying(t)), t)), polling ? { pollMs: 1500 } : {});
-  const start = () => {
-    setError(undefined);
-    api.tryToolchain(id).then(() => (setPolling(true), loaded.reload()), setError);
-  };
-  const t = loaded.data;
-  if (!t?.description) return null;
-  return <ToolchainView t={t} start={start} error={error ?? loaded.error} />;
-}
-
-const isTrying = (t: ProjectToolchain) => t.try?.state === "queued" || t.try?.state === "running";
-
-export function ToolchainView({ t, start, error }: { t: ProjectToolchain; start: () => void; error?: Error | undefined }) {
-  const d = t.description!;
-  const last = t.try;
-  const trying = isTrying(t);
-  const failed = last?.checks.filter((c) => !c.ok).length ?? 0;
-  const command = (label: string, text: string) => (
-    <div>
-      <div className="dim" style={{ fontSize: 12, marginBottom: 4 }}>{label}</div>
-      <div className="cmd">{text}</div>
-    </div>
-  );
-  return (
-    <section className="panel pad-lg" aria-label={`Toolchain ${d.name}`}>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap", marginBottom: 12 }}>
-        <h2 className="panel-title">Toolchain · {d.name}</h2>
-        <button type="button" className="btn" onClick={start} disabled={trying}>
-          {trying ? "Trying…" : last ? "Try again" : "Try"}
-        </button>
-      </div>
-      <div className="stack" style={{ fontSize: 13 }}>
-        <div className="kv"><span>Docker image</span><span className="mono">{d.image}</span></div>
-        <div className="kv"><span>Test files</span><span className="mono">{d.testFiles.join(", ")}</span></div>
-        {d.install && command("Install, with network access", d.install.command)}
-        {command("The project's tests, without network access", d.suite.run)}
-        {command("A feature's acceptance tests, without network access", d.acceptance.run)}
-        {error && <p className="error-text" role="alert">{error.message}</p>}
-        <div aria-live="polite" className="stack">
-          {!last && (
-            <p className="dim" style={{ margin: 0 }}>
-              Not tried since the server started. Try installs the project, runs its tests and runs sample tests with known results. It makes no
-              model calls.
-            </p>
-          )}
-          {last && (
-            <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
-              <span className={`chip ${last.state === "passed" ? "green" : last.state === "failed" ? "orange" : "blue"}`}>
-                {last.state === "queued" ? "Waiting for the current run" : last.state === "running" ? "Running" : last.state === "passed" ? "Every check passed" : failed ? `${failed} of ${last.checks.length} checks failed` : "Stopped"}
-              </span>
-              <span className="dim mono" style={{ fontSize: 12 }}>
-                {last.commit.slice(0, 8)} · {ago(last.endedAt ?? last.createdAt)}
-              </span>
-            </div>
-          )}
-          {last?.checks.map((c) => (
-            <div key={c.id} style={{ display: "flex", gap: 10 }}>
-              <span aria-hidden="true" style={{ color: c.ok ? "var(--green)" : "var(--orange)" }}>{c.ok ? "✓" : "✗"}</span>
-              <div style={{ minWidth: 0, flex: 1 }}>
-                <div>{c.title}{!c.ok && <span className="error-text"> · failed</span>}</div>
-                <div className={c.ok ? "dim" : "cmd"} style={{ fontSize: 12, whiteSpace: "pre-wrap", ...(c.ok ? {} : { marginTop: 4 }) }}>{c.detail}</div>
-              </div>
-            </div>
-          ))}
-          {last?.error && <p className="error-text" style={{ margin: 0 }}>{last.error}</p>}
-          {last?.suite && last.suite.failed > 0 && (
-            <p className="dim" style={{ margin: 0 }}>
-              These tests of the project already fail, so runs don't count them as broken: {last.suite.failing.slice(0, 5).join(", ")}
-              {last.suite.failed > 5 && ` and ${last.suite.failed - 5} more`}.
-            </p>
-          )}
-          {last && !last.samples && (
-            <p className="error-text" style={{ margin: 0 }}>
-              This toolchain has no samples, so nothing shows yet that a failing test is seen as failing. Add <span className="mono">samples</span> to it.
-            </p>
-          )}
-          {last?.sandbox === "local" && (
-            <p className="error-text" style={{ margin: 0 }}>
-              The server runs without Docker, so this was checked on the server's own machine and not in {d.image}.
-            </p>
-          )}
-        </div>
-      </div>
-    </section>
   );
 }

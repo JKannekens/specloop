@@ -2,8 +2,9 @@ import Fastify, { type FastifyInstance } from "fastify";
 import { findConstitution } from "@specloop/core";
 import { z } from "zod";
 import type { FeatureRepo } from "./features.js";
-import type { ProjectRepo } from "./projects.js";
-import { ApplyError, RunRequestError, type RunManager } from "./runner.js";
+import { ConflictError, RunRequestError } from "./errors.js";
+import type { Project, ProjectRepo } from "./projects.js";
+import { ApplyError, type RunManager } from "./runner.js";
 import { FILE_STAGES, FINAL_STATES, type RunMeta, type RunStore, type StoredEvent } from "./store.js";
 
 export interface AppDeps {
@@ -22,6 +23,7 @@ const StartRun = z.object({
   mode: z.enum(["demo", "claude"]).default("demo"),
 });
 
+const Approve = z.object({ proposal: z.string().min(1).max(100) });
 const AfterQuery = z.object({ after: z.coerce.number().int().min(0).default(0) });
 const RunsQuery = z.object({ project: z.string().min(1).max(100).optional() });
 
@@ -54,6 +56,13 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   const app = Fastify({ logger: deps.logger ?? false });
   const heartbeatMs = deps.heartbeatMs ?? 15_000;
 
+  // A page on another site can send a POST without a body here, though it can't read the answer. Some
+  // of those cost money or run code, so only the dashboard's origin may. Tools like curl send none.
+  app.addHook("onRequest", async (req, reply) => {
+    const { origin } = req.headers;
+    if (req.method === "POST" && origin !== undefined && origin !== deps.webOrigin) return reply.code(403).send({ error: `Requests from ${origin} aren't allowed (SPECLOOP_WEB_ORIGIN)` });
+  });
+
   if (deps.webOrigin) {
     const origin = deps.webOrigin;
     app.addHook("onRequest", async (req, reply) => {
@@ -84,12 +93,13 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   app.get<{ Params: { project: string } }>("/projects/:project", async (req, reply) => {
     const p = projects.get(req.params.project);
     if (!p) return reply.code(404).send(PROJECT_NOT_FOUND);
+    const acceptanceDir = runs.toolchains.foundAcceptanceDir(p);
     return {
       id: p.id,
       name: p.name,
       specsDir: p.specsDir,
-      settings: p.settings,
-      sources: p.sources,
+      settings: { ...p.settings, ...(acceptanceDir ? { acceptanceDir } : {}) },
+      sources: { ...p.sources, ...(acceptanceDir ? { acceptanceDir: "toolchain" } : {}) },
       // The constitution both agents get, relative to the project's folder.
       constitution: findConstitution(p.root)?.path ?? null,
       features: p.features.ids().length,
@@ -97,26 +107,44 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   });
 
   /**
-   * The toolchain of a project: its name (or "auto"), the description from the projects file when it
-   * has its own, and the last try of that description since the server started.
+   * The toolchain of a project: which one the next run uses and where it comes from, the last try of
+   * it, and the last search for one.
    */
   app.get<{ Params: { project: string } }>("/projects/:project/toolchain", async (req, reply) => {
     const p = projects.get(req.params.project);
     if (!p) return reply.code(404).send(PROJECT_NOT_FOUND);
-    return { toolchain: p.settings.toolchain, description: p.described ?? null, try: runs.toolchainTry(p.id) ?? null };
+    return runs.toolchains.status(p);
   });
 
-  /** Check a described toolchain: install, run the project's tests, run the samples. No model calls. */
-  app.post<{ Params: { project: string } }>("/projects/:project/toolchain/try", async (req, reply) => {
-    const p = projects.get(req.params.project);
-    if (!p) return reply.code(404).send(PROJECT_NOT_FOUND);
-    try {
-      return reply.code(202).header("Location", `/projects/${p.id}/toolchain`).send(await runs.tryToolchain(p.id));
-    } catch (e) {
-      if (e instanceof RunRequestError) return reply.code(400).send({ error: e.message });
-      throw e;
-    }
+  /** A change to a project's toolchain: 202 with what it started, 400 or 409 with the reason it can't. */
+  const toolchainAction = (action: string, act: (p: Project, body: unknown) => Promise<object>) =>
+    app.post<{ Params: { project: string } }>(`/projects/:project/toolchain/${action}`, async (req, reply) => {
+      const p = projects.get(req.params.project);
+      if (!p) return reply.code(404).send(PROJECT_NOT_FOUND);
+      try {
+        return await reply.code(202).header("Location", `/projects/${p.id}/toolchain`).send(await act(p, req.body));
+      } catch (e) {
+        if (e instanceof RunRequestError) return reply.code(400).send({ error: e.message });
+        if (e instanceof ConflictError) return reply.code(409).send({ error: e.message });
+        throw e;
+      }
+    });
+
+  /** Check a described or found toolchain: install, run the project's tests, run the samples. No model calls. */
+  toolchainAction("try", (p) => runs.toolchains.try(p));
+
+  /** Let Claude work out the toolchain. It reads the project, then waits for `approve`. */
+  toolchainAction("find", (p) => runs.toolchains.find(p));
+
+  /** Approve a proposal's image and install command, by the proposal's ID. They then run. */
+  toolchainAction("approve", (p, body) => {
+    const b = Approve.safeParse(body);
+    if (!b.success) throw new RunRequestError("Name the proposal you approve, by its ID");
+    return runs.toolchains.approve(p, b.data.proposal);
   });
+
+  /** End the search, for example to turn a proposal down. */
+  toolchainAction("stop", (p) => runs.toolchains.stop(p));
 
   app.get<{ Params: { project: string } }>("/projects/:project/features", async (req, reply) => {
     const p = projects.get(req.params.project);

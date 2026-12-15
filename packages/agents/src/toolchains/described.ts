@@ -14,6 +14,8 @@ const inside = z
   .min(1)
   .max(300)
   .refine((p) => !p.startsWith("/") && !p.split("/").includes(".."), "must be a path inside the project");
+/** A folder that goes into commands, so it has no characters a shell reads as something else. */
+const folder = inside.refine((p) => /^[\w.\-/]+$/.test(p), "use only letters, digits, '.', '_', '-' and '/'");
 const command = z.string().min(1).max(4000);
 const pattern = z
   .string()
@@ -57,7 +59,7 @@ export const ToolchainDescription = z
     acceptance: testCommand,
     format: z.enum(["junit-xml", "jest-json"]).default("junit-xml"),
     /** Where every feature's acceptance tests go, when the project has to have them somewhere. */
-    acceptanceDir: inside.optional(),
+    acceptanceDir: folder.optional(),
     /** A clause's test file, in {dir}. */
     acceptanceFile: inside.refine((p) => p.includes("{clause}"), "must contain {clause}"),
     testFiles: z.array(inside).min(1),

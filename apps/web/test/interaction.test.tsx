@@ -7,6 +7,7 @@ import { useRunEvents } from "../src/hooks.js";
 import { ClauseDrawer } from "../src/pages/clause-drawer.js";
 import { LiveView, ReplayView } from "../src/pages/run.js";
 import { Outcome } from "../src/pages/run-parts.js";
+import { ToolchainPanel } from "../src/pages/toolchain.js";
 import { RunsView } from "../src/pages/runs.js";
 import { deriveRun, isStep } from "../src/run-model.js";
 import { demoEvents } from "./demo-run.js";
@@ -231,5 +232,35 @@ describe("useRunEvents", () => {
     act(() => es.emit("end", meta({ state: "passed" })));
     expect(document.body.textContent).toBe("done · 1,2,3 · passed");
     expect(es.readyState).toBe(FakeEventSource.CLOSED);
+  });
+});
+
+describe("finding a toolchain", () => {
+  it("starts a search, approves exactly the proposal on the screen, and shows a refusal", async () => {
+    const description = { name: "python-pytest", image: "python:3.12", suite: { run: "pytest", report: "a" }, acceptance: { run: "pytest {dir}", report: "a" }, testFiles: ["test_*.py"] };
+    const base = { toolchain: "auto", source: "none", name: null, description: null, found: null, try: null, cannotFind: null, tokenLimit: 500_000 };
+    const waiting = { id: "s", state: "approval", commit: "0123456789", model: "m", backend: "api", createdAt: 1, round: 1, checks: [], tokens: { input: 1, output: 1 }, log: [], proposal: { id: "p1", description, basedOn: [], officialImage: true } };
+    let status: object = { ...base, search: null };
+    const posts: [string, unknown][] = [];
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      const path = url.slice(API.length);
+      if (init?.method !== "POST") return Response.json(status);
+      posts.push([path, init.body && JSON.parse(init.body as string)]);
+      if (path.endsWith("/approve")) return Response.json({ error: "This isn't the last proposal any more." }, { status: 409 });
+      status = { ...base, search: waiting };
+      return Response.json(waiting, { status: 202 });
+    });
+    render(<ToolchainPanel id="shop" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Find the toolchain" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Approve and check" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("isn't the last proposal");
+    fireEvent.click(screen.getByRole("button", { name: "Don't use it" }));
+    await vi.waitFor(() =>
+      expect(posts).toEqual([
+        ["/projects/shop/toolchain/find", undefined],
+        ["/projects/shop/toolchain/approve", { proposal: "p1" }],
+        ["/projects/shop/toolchain/stop", undefined],
+      ]),
+    );
   });
 });

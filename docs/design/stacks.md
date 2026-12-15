@@ -1,9 +1,9 @@
 # Design: any language, and new projects
 
-Status: phases A and B1 are built, the rest is a proposal. Builds on
+Status: phases A, B1 and B2 are built, the rest is a proposal. Builds on
 [build on existing code](existing-code.md) (projects phase 3), which is built. Sections that those
-phases built describe the code as it is. What they settled is under [phases](#phases). To describe a
-toolchain yourself, see [the guide](../toolchains.md).
+phases built describe the code as it is. What they settled is under [phases](#phases). To use it, see
+[the guide](../toolchains.md).
 
 Changed after phase A: the first version had a hand-written toolchain per language, starting with
 Python, and a settings object you'd fill in for anything else. Now Claude works the toolchain out
@@ -215,8 +215,8 @@ With `toolchain: "auto"`, the default in project mode:
 1. **The project's saved toolchain**, if it has one.
 2. **`typescript-vitest`**, if the project uses vitest: a `package.json`, at the root or in the
    acceptance tests' package, that lists it.
-3. **Otherwise the run is refused**. From phase B2 the dashboard then offers **Find the toolchain**.
-   Finding costs model usage, so a run never starts it by itself.
+3. **Otherwise the run is refused**, and the project page offers **Find the toolchain**. Finding costs
+   model usage, so a run never starts it by itself.
 
 A refused run is never created: `POST /runs` answers `400` with the reason, as it does for other
 problems with the request. The run records the toolchain it used (`RunMeta.toolchain`), and the
@@ -236,7 +236,7 @@ A found toolchain is data, not code. This is one for a Python project with uv an
   "name": "python-pytest",
   "image": "python:3.12-slim-bookworm",
   "install": {
-    "command": "pip install --user uv && python -m uv sync --frozen",
+    "command": "pip install --quiet --user uv==0.5.11 && python -m uv sync --frozen",
     "inputs": ["pyproject.toml", "uv.lock"],
     "folders": [".venv"]
   },
@@ -274,7 +274,7 @@ A found toolchain is data, not code. This is one for a Python project with uv an
   be a glob, for runners that write one file per class.
 - **`inputs`** are the files that decide what gets installed. They're part of the dependency cache
   key, with the install command and the image. The agent must say which of them pins the versions: a
-  lockfile, or a manifest with exact versions. If nothing does, it can't propose an install, as a
+  lockfile, or a manifest with exact versions (`pinnedBy`). If nothing does, it can't propose an install, as a
   `package.json` without a lockfile blocks a run today. specloop can't check that for every
   language, so the approval screen names the file.
 - **`folders`** are what the install leaves. They're cached and mounted read-only. `scratch` (not
@@ -296,12 +296,15 @@ You start it with **Find the toolchain** on the project page, or `POST
 only list, read and search them. It looks where a new developer would: the README, the CI
 config, the manifests and the existing tests. It has no shell and no network. It ends by calling
 `propose_toolchain`, or `cannot_propose` with the reason, such as "no test runner in this project".
-It runs on the project's `backend` and `model`.
+It runs on the project's `backend` and `model`, for at most 500,000 tokens over the whole search, or
+the project's `tokenBudget` if that's lower. A proposal with a mistake that shows without running it,
+such as a file the project doesn't have, goes straight back to the agent.
 
 **2. Approve.** You see the image, the install command, and the files it's based on, such as the CI
 step that installs the project the same way. Below that are the test commands and the protected
 files. Nothing from the proposal has run yet. You approve the image and the install command exactly
-as shown. If either one changes later, specloop asks again.
+as shown. If either one changes later, specloop asks again. Waiting for you doesn't hold up runs, and
+it survives a restart of the server.
 
 **3. Try.** specloop checks the proposal, with no model involved:
 
@@ -323,17 +326,18 @@ comment on the line that fails. If the marker shows up in the builder's feedback
 
 **4. Fix.** When a check fails, the same agent gets the output and proposes again, up to three
 times. A change to the test commands, patterns or samples is tried right away, because those run
-without a network. A change to the image or the install command goes back to step 2. After three
-failed rounds you get the last output and can finish the toolchain by hand.
+without a network. A change to the image or the install command goes back to step 2, unless you
+approved the same pair for this project before. When the third repair fails too, you get the last
+output and can finish the toolchain by hand.
 
 **5. Save.** The toolchain is saved in `.specloop/toolchains/<project>.json`, next to the projects
-file and outside your project. It records the commit, the image's digest and the results ("214
-tests pass, 3 fail without a network"). Runs use that digest, so a tag that moves doesn't change a
-project's sandbox.
+file and outside your project. It records the commit, the image's digest, the results and what you
+approved. Runs use that digest, so a tag that moves doesn't change a project's sandbox.
 
 **When it stops fitting.** Every run already installs the project and runs its suite before any
-agent starts, and is `blocked` when that doesn't work. With a saved toolchain, the blocked run
-offers to find it again. A saved toolchain never changes by itself.
+agent starts, and stops when that doesn't work. With a found toolchain, the run page then says so and
+links to the project, where you can find it again. A saved toolchain never changes by itself, and it
+stays in use until a new one passes every check.
 
 **Writing it yourself.** The same object works as `toolchain` in `projects.json`. It goes before a
 saved one and needs no model. `samples` is optional there. With samples, **Try** runs the same checks.
@@ -474,14 +478,16 @@ Phase B1, built:
 - `apps/server`: `toolchain` as an object, `GET /projects/:project/toolchain` and `POST` to `/try`
   under it, in the same queue as runs. `apps/web`: the toolchain on the project page, with **Try**.
 
-Still to do, in B2:
+Phase B2, built:
 
-- `packages/agents/src/toolchains/find.ts`: the agent, its prompt and `propose_toolchain`.
-- Images by digest.
-- `apps/server`: the saved toolchains, the steps of a search with its events, and `POST` to `/find` and
-  `/approve`. Approving names the proposal you saw, so a newer one can't be approved by accident. A
-  search doesn't hold the queue while it waits for you.
-- `apps/web`: **Find the toolchain** and the approval.
+- `packages/agents/src/toolchains/find.ts`: the agent, its prompt, `propose_toolchain` and
+  `cannot_propose`.
+- `packages/sandbox/src/images.ts`: an image's digest, and whether it's an official one.
+  `workspace.ts`: no path goes through a symlink.
+- `apps/server/src/toolchains.ts`: which toolchain a project uses, the saved ones, and the steps of a
+  search. `POST` to `/find`, `/approve` and `/stop` under `/projects/:project/toolchain`. Approving
+  names the proposal you saw, so a newer one can't be approved by accident.
+- `apps/web/src/pages/toolchain.tsx`: **Find the toolchain**, the approval and the progress.
 
 ## Phases
 
@@ -495,8 +501,10 @@ Still to do, in B2:
    and removing test lines from feedback. No model is involved, so all of it was tested for free. At
    this point you can use any language by writing the object yourself.
    [What phase B1 settled](#what-phase-b1-settled) has the details.
-3. **B2: Claude finds the toolchain.** The agent, the approval, the fixing rounds, the saved file and
-   the dashboard. From here you point specloop at a repo and define nothing.
+3. **B2: Claude finds the toolchain.** Built. The agent, the approval, the fixing rounds, the saved file
+   and the dashboard. From here you point specloop at a repo and define nothing. It was tested with a
+   scripted agent, so how often Claude finds a toolchain isn't known yet (see
+   [measuring it](#measuring-it)). [What phase B2 settled](#what-phase-b2-settled) has the details.
 4. **C: new projects.** The starter files and the `specloop/setup` branch.
 5. **D: dependencies from the plan.** The **New dependencies** list, installed before the agents
    start.
@@ -537,6 +545,25 @@ Still to do, in B2:
   by digest.
 - **TypeScript runs are unchanged**: the phase A recording still matches.
 
+### What phase B2 settled
+
+- **At most four proposals**: the first one and three repairs.
+- **The agent starts fresh for a repair.** It gets its last proposal and the output of the checks that
+  failed, not the conversation before it. That works the same on both backends, and after a wait for
+  your approval or a restart.
+- **Approvals are remembered per project**, as the exact image and install command. A repair that goes
+  back to a pair you approved doesn't ask again.
+- **An image that doesn't exist is Claude's to repair. Docker that stops isn't**: the proposal then waits
+  for your approval again, and no repair is used up.
+- **A folder symlink in a repo led out of the workspace.** An agent could read and write through it, in
+  runs too. `Workspace` now refuses every path that is a symlink or goes through one.
+- **Only the dashboard's origin can send a `POST` from a browser.** Browsers let any website send one
+  without a body, without seeing the answer. That would now be enough to start a search, which costs
+  model usage. Tools that send no `Origin` header, such as curl, still work.
+- **The example in the prompt is the python-uv seed.** CI proves it. But Claude has seen the answer for
+  that seed, so it doesn't count when measuring.
+- **TypeScript runs are unchanged**: the phase A recording still matches.
+
 ## Measuring it
 
 Free first, then small, with your approval for any paid run:
@@ -550,12 +577,14 @@ Free first, then small, with your approval for any paid run:
     name that loses its clause ID, feedback that quotes the test. These use Node's own test runner.
   - A scripted run goes through the whole loop on the Python seed.
   - The phase A recording must stay the same for TypeScript.
-- **Free, phase B2:** the same seeds with a scripted agent: a good proposal, one that needs a fix, one
-  that changes the install (and must ask again), and one that gives up.
-- **Small paid runs, phase B2:** Claude finds the toolchain of one seed, to learn what a search costs.
-  There's no measurement to base an estimate on yet. Then the other five, if the cost is fine. What
-  counts is how many are found without help, in how many rounds, and for how many tokens. On the
-  `claude-code` backend this uses your subscription, not API credit.
+- **Free, phase B2 (done):** a scripted agent on the Node seed: a good proposal, one that needs a fix, one
+  that changes the install (and must ask again), and one that gives up. CI's Docker job also runs a
+  search with real containers.
+- **Small paid runs, phase B2 (not done):** Claude finds the toolchain of one seed, to learn what a search
+  costs. There's no measurement to base an estimate on yet. Then the others, if the cost is fine, except
+  python-uv, which is the example in the prompt. What counts is how many are found without help, in how
+  many rounds, and for how many tokens. On the `claude-code` backend this uses your subscription, not API
+  credit.
 - **Small paid runs, features:** one feature each on the Python and Go seeds, to see whether the
   agents do as well outside TypeScript. For scale, the TypeScript evals' median is $0.19 per run.
 

@@ -330,6 +330,8 @@ export function ProjectSuitePanel({ view }: { view: RunView }) {
   );
 }
 
+const FIND_AGAIN = "If the way the project installs or tests has changed, let Claude find its toolchain again.";
+
 export function Outcome({ meta, view }: { meta: RunMeta; view: RunView }) {
   const verify = latestVerify(view);
   const passed = meta.result?.passed ?? verify?.passed ?? 0;
@@ -359,6 +361,12 @@ export function Outcome({ meta, view }: { meta: RunMeta; view: RunView }) {
       </Link>
       {patchLinks}
     </>
+  );
+
+  const projectLink = (
+    <Link to="/projects" className="btn">
+      Open the project
+    </Link>
   );
 
   let headline: ReactNode;
@@ -408,6 +416,13 @@ export function Outcome({ meta, view }: { meta: RunMeta; view: RunView }) {
       );
       break;
     case "blocked":
+      if (view.blocked?.some((i) => i.code === "project-suite")) {
+        headline = "The project's tests didn't run";
+        extra = <div className="cmd" style={{ whiteSpace: "pre-wrap" }}>{view.blocked.map((i) => i.message).join("\n")}</div>;
+        body = `specloop runs them before it starts, to know what the feature breaks. No tokens were used.${meta.toolchainFound ? ` ${FIND_AGAIN}` : ""}`;
+        actions = projectLink;
+        break;
+      }
       headline = `The spec isn't ready: ${plural(view.blocked?.length ?? 0, "open issue")}`;
       extra = (
         <div className="stack" style={{ fontSize: 13, gap: 6 }}>
@@ -476,7 +491,8 @@ export function Outcome({ meta, view }: { meta: RunMeta; view: RunView }) {
     case "crashed":
       headline = "The server hit an error during this run";
       extra = meta.error ? <div className="cmd">{meta.error}</div> : null;
-      body = "Events up to the error are saved. Fix the cause on the server, then start a new run.";
+      body = `Events up to the error are saved. Fix the cause on the server, then start a new run.${meta.toolchainFound ? ` ${FIND_AGAIN}` : ""}`;
+      if (meta.toolchainFound) actions = projectLink;
       break;
     default:
       return null;

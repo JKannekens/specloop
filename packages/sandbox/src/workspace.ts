@@ -36,28 +36,37 @@ export class Workspace {
     return full;
   }
 
-  async write(rel: string, content: string): Promise<void> {
+  /**
+   * resolve(), and refuses a path that is a symlink or goes through one. The project can have them,
+   * and a command can plant one: following it here would leave the sandbox, because this code runs
+   * on the host.
+   */
+  private async real(rel: string): Promise<string> {
     const full = this.resolve(rel);
+    let at = this.root;
+    for (const part of relative(this.root, full).split(sep).filter(Boolean)) {
+      at = join(at, part);
+      const st = await lstat(at).catch(() => undefined);
+      if (!st) break;
+      if (st.isSymbolicLink()) throw new PathEscapeError(rel);
+    }
+    return full;
+  }
+
+  async write(rel: string, content: string): Promise<void> {
+    const full = await this.real(rel);
     await mkdir(dirname(full), { recursive: true });
-    // Refuse to write through a symlink an earlier command may have planted.
-    const existing = await lstat(full).catch(() => undefined);
-    if (existing?.isSymbolicLink()) throw new PathEscapeError(rel);
     await writeFile(full, content, "utf8");
   }
 
   async read(rel: string): Promise<string> {
-    const full = this.resolve(rel);
-    const st = await lstat(full);
-    if (st.isSymbolicLink()) throw new PathEscapeError(rel);
-    return readFile(full, "utf8");
+    return readFile(await this.real(rel), "utf8");
   }
 
   /** Deletes a file. Refuses a symlink, like read and write. */
   async delete(rel: string): Promise<void> {
-    const full = this.resolve(rel);
-    const st = await lstat(full);
-    if (st.isSymbolicLink()) throw new PathEscapeError(rel);
-    if (!st.isFile()) throw new Error(`Not a file: ${rel}`);
+    const full = await this.real(rel);
+    if (!(await lstat(full)).isFile()) throw new Error(`Not a file: ${rel}`);
     await rm(full);
   }
 
@@ -70,7 +79,7 @@ export class Workspace {
 
   /** All files under `dir`, relative to the root, skipping node_modules, .git and build output. */
   async list(dir = "."): Promise<string[]> {
-    const start = dir === "." ? this.root : this.resolve(dir);
+    const start = dir === "." ? this.root : await this.real(dir);
     const out: string[] = [];
     const walk = async (abs: string) => {
       const entries = await readdir(abs, { withFileTypes: true }).catch(() => []);

@@ -32,7 +32,7 @@ that port and open the dashboard at `localhost`, not `127.0.0.1`.
 
 | Path                          | Shows                                                                 |
 | ----------------------------- | --------------------------------------------------------------------- |
-| `/projects`                   | Every project, its last run, and the current project's settings, each marked as set for the project, from an env var, or the default |
+| `/projects`                   | Every project, its last run, and the current project's settings, each marked as set for the project, from an env var, or the default. For a project with its own code also its toolchain: find it, approve the install, try it |
 | `/p/:project/runs`            | Runs with filters and search. The running run updates as it goes      |
 | `/p/:project/features[/:id]`  | A feature's stories, acceptance clauses, requirements and tasks, with buttons to start a run |
 | `/runs/:id`                   | A running run, live: pipeline, clauses per build, timeline, agents, feedback, refused tool calls (ones that broke an agent's folder rules, kept apart from calls that just failed), token budget, **Stop run**. A finished run: outcome, replay controls and the same views at any point in the run |

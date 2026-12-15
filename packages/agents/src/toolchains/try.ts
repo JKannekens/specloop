@@ -52,6 +52,8 @@ export interface TryOptions {
   /** The sandbox for the commands, without network access. */
   executor: (deps: Deps) => Executor;
   onCheck?: (check: TryCheck) => void;
+  /** Stops between two checks: tryToolchain then rejects with the signal's reason. */
+  signal?: AbortSignal;
 }
 
 /**
@@ -64,12 +66,14 @@ export async function tryToolchain(opts: TryOptions): Promise<TryResult> {
   const { samples } = description;
   const checks: TryCheck[] = [];
   const check = (id: TryCheckId, ok: boolean, detail: string) => {
+    opts.signal?.throwIfAborted();
     const c: TryCheck = { id, title: TRY_CHECKS[id], ok, detail };
     checks.push(c);
     opts.onCheck?.(c);
   };
   const done = (suite?: TryResult["suite"]): TryResult => ({ ok: checks.every((c) => c.ok), checks, ...(suite ? { suite } : {}), samples: samples !== undefined });
 
+  opts.signal?.throwIfAborted();
   let deps: Deps;
   try {
     deps = await opts.install();

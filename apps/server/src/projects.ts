@@ -212,7 +212,6 @@ function build(entry: z.infer<typeof Entry>, opts: LoadOptions): Project {
   const onProject = settings.code === "project";
   if (described && !onProject) throw new Error('a toolchain description needs code "project"');
   if (described?.acceptanceDir && sources.acceptanceDir === "default") {
-    if (!SAFE_REL.test(described.acceptanceDir)) throw new Error("settings.toolchain.acceptanceDir: must be a relative path inside the project");
     settings.acceptanceDir = described.acceptanceDir;
     sources.acceptanceDir = "project";
   }

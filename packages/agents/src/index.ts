@@ -7,6 +7,7 @@ export * from "./toolchains/typescript-vitest.js";
 export * from "./toolchains/detect.js";
 export * from "./toolchains/described.js";
 export * from "./toolchains/try.js";
+export * from "./toolchains/find.js";
 export * from "./context.js";
 export * from "./agents.js";
 export * from "./run-feature.js";
