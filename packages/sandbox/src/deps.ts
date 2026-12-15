@@ -3,6 +3,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { copyFile, cp, link, lstat, mkdir, readFile, readdir, readlink, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { hostUser, type ExecResult } from "./executors.js";
+import { removeTree, unlock } from "./unlock.js";
 
 export interface InstallPlan {
   /** The file that pins the versions, when it isn't one of the recipe's manifests. Part of the cache key. */
@@ -115,15 +116,17 @@ export async function prepareDeps(opts: {
     }
     const paths = await recipe.folders(tmp);
     if (plan.ifEmpty && paths.length === 0) throw new Error(plan.ifEmpty);
+    // Once here, so every workspace's copy can be changed and deleted. Containers mount it read-only.
+    for (const p of paths) await unlock(join(tmp, p));
     await writeFile(join(tmp, ".specloop-deps.json"), JSON.stringify({ paths, command: plan.command }));
     await rename(tmp, dir).catch(async (e: NodeJS.ErrnoException) => {
       // Another run installed the same entry meanwhile: keep theirs.
       if (e.code !== "ENOTEMPTY" && e.code !== "EEXIST") throw e;
-      await rm(tmp, { recursive: true, force: true });
+      await removeTree(tmp);
     });
     return { ...installed(paths), cached: false };
   } catch (e) {
-    await rm(tmp, { recursive: true, force: true });
+    await removeTree(tmp);
     throw e;
   }
 }
