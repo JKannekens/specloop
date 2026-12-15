@@ -1,9 +1,9 @@
 # Design: any language, and new projects
 
-Status: phase A is built, the rest is a proposal. Builds on
-[build on existing code](existing-code.md) (projects phase 3), which is built. Sections that phase A
-built describe the code as it is; [what phase A settled](#what-phase-a-settled) lists where it
-differs from the first proposal.
+Status: phases A and B1 are built, the rest is a proposal. Builds on
+[build on existing code](existing-code.md) (projects phase 3), which is built. Sections that those
+phases built describe the code as it is. What they settled is under [phases](#phases). To describe a
+toolchain yourself, see [the guide](../toolchains.md).
 
 Changed after phase A: the first version had a hand-written toolchain per language, starting with
 Python, and a settings object you'd fill in for anything else. Now Claude works the toolchain out
@@ -139,10 +139,13 @@ export interface ProjectFacts {
 }
 
 export interface TestCommand {
+  /** Whose tests it runs: the project's own, the feature's acceptance tests, or both at once. */
+  covers: "suite" | "acceptance" | "all";
   run: string;
-  /** The report the command writes, relative to the project's root. */
+  /** The report the command writes, relative to the project's root. May be a glob. */
   report: string;
-  parse(report: string): TestReport;
+  /** `output` is what the command printed, for what a report leaves out. */
+  parse(report: string, output: string): TestReport;
   /** Files specloop writes before it runs the command, by path in the project. */
   files?: Readonly<Record<string, string>>;
 }
@@ -161,9 +164,8 @@ export interface ProtectedGroup {
 - `typescript-vitest` is the first `ProjectToolchain`. It keeps its wrapper config, its JSON
   report and its prompts, so its runs are the same as before.
 - The install is a `DepsRecipe` in the sandbox package, next to the code that runs it: the command
-  for a set of files, which files decide what gets installed, the folder the install leaves
-  (`node_modules`, `.venv`) and the folders inside it that tools write to.
-- Phase B lets `report` be a glob (Maven writes one file per class).
+  for a set of files, which files decide what gets installed, the folders the install leaves
+  (`node_modules`, `.venv`) and the folders inside them that tools write to.
 - The `Toolchain` interface for empty mode stays as it is.
 
 ### Test results in one shape
@@ -173,7 +175,7 @@ export interface ProtectedGroup {
 ```ts
 export interface TestReport {
   /** Files that failed to load: a syntax error, a failed import, a compile error. */
-  loadErrors: { file: string; message: string }[];
+  loadErrors: { file: string; message: string; /** All of it, for the test agent only. */ output?: string }[];
   tests: ReportedTest[];
 }
 
@@ -196,8 +198,8 @@ export interface ReportedTest {
   test case whose `<error>` names the file. Each toolchain says how to recognise one
   (`JUnitOptions.loadError`), so it counts as a load error, like vitest's empty file results.
 - **A failure's message is its `message` attribute.** The element's text is used only when there is
-  no attribute, because some runners quote the test's source there, and the builder must not see the
-  acceptance tests.
+  none, or when it just says "Failed", as Go's reports do. Some runners quote the test's source in the
+  text, and the builder must not see the acceptance tests.
 
 **Clause IDs.** Matching ignores case, and accepts `-`, `_` or nothing between the parts:
 `US1-AS2`, `US1_AS2`, `us1_as2` and `US1AS2` are all `US1-AS2`. An ID can't touch another letter or
@@ -212,10 +214,9 @@ With `toolchain: "auto"`, the default in project mode:
 
 1. **The project's saved toolchain**, if it has one.
 2. **`typescript-vitest`**, if the project uses vitest: a `package.json`, at the root or in the
-   acceptance tests' package, that lists it. Phase A looks only for a `package.json` at the root, so
-   it also picks up Jest projects and then fails on their suite.
-3. **Otherwise the run is refused**, and the dashboard offers **Find the toolchain**. Finding costs
-   model usage, so a run never starts it by itself.
+   acceptance tests' package, that lists it.
+3. **Otherwise the run is refused**. From phase B2 the dashboard then offers **Find the toolchain**.
+   Finding costs model usage, so a run never starts it by itself.
 
 A refused run is never created: `POST /runs` answers `400` with the reason, as it does for other
 problems with the request. The run records the toolchain it used (`RunMeta.toolchain`), and the
@@ -227,8 +228,8 @@ repository.
 
 ### What a toolchain says
 
-A found toolchain is data, not code. This is what Claude might propose for a Python project with uv
-and pytest (written by hand for this design, not tried yet):
+A found toolchain is data, not code. This is one for a Python project with uv and pytest. CI tries
+[it](../../packages/agents/test/fixtures/stacks/python-uv/toolchain.json) and six others:
 
 ```json
 {
@@ -282,8 +283,9 @@ and pytest (written by hand for this design, not tried yet):
   and a fixed list of well-known manifest and test config names, such as `pom.xml`, `go.mod` and
   `conftest.py`.
 
-`packages/agents` turns this object into a `ProjectToolchain`, so the run loop sees no difference
-between a found toolchain and the built-in one.
+`packages/agents` turns this object into a `ProjectToolchain` (`describedToolchain`), so the run loop
+sees no difference between a found toolchain and the built-in one. [The guide](../toolchains.md#fields)
+lists every field.
 
 ### Finding a toolchain
 
@@ -433,8 +435,7 @@ The packages come from the plan, which you wrote or reviewed, not from a model d
   run in a Linux container.
 - **Compiled languages, partly.** One acceptance test that doesn't compile can take the others in its
   package down with it, so every clause shows as an error. Where the language allows it,
-  `acceptanceFile` gives each clause its own package: `{clause}/acceptance_test.go` for Go. Go also
-  needs a larger `/tmp` than today's 256 MB for its build cache.
+  `acceptanceFile` gives each clause its own package: `{clause}/acceptance_test.go` for Go.
 
 ## Settings
 
@@ -461,28 +462,26 @@ Phase A, built:
   `executors.ts`: `env`, for each toolchain's environment.
 - `apps/server`: `toolchain: "auto"`, and `RunMeta.toolchain`. `apps/web` shows both.
 
-Still to do:
+Phase B1, built:
 
-- `packages/agents/src/toolchains/`:
-  - `described.ts`: the toolchain object, checked with zod, as a `ProjectToolchain`
-  - `try.ts`: the checks and the samples
-  - `find.ts`: the agent, its prompt and `propose_toolchain`
-  - `detect.ts`: look for vitest in `package.json`, so `detect` needs file contents
-- `packages/agents/src/project.ts`:
-  - take the acceptance results from the acceptance command, not by file name. Some reports don't
-    name files
-  - remove acceptance test lines from everything the builder gets, including the runner's output when
-    there's no report
-  - move the JavaScript-specific line of the test agent's prompt into the toolchain
-- `packages/core/src/junit.ts`: keep a load error's full text, for the test agent.
-- `packages/sandbox/src/deps.ts`: the install command in the cache key, and images by digest.
-- `apps/server`:
-  - the saved toolchains, and the steps of a search with its events
-  - `GET /projects/:project/toolchain`, and `POST` to `/find`, `/approve` and `/try` under it.
-    Approving names the proposal you saw, so a newer one can't be approved by accident
-  - searches use the same queue as runs, and don't hold it while they wait for you
-- `apps/web`: the toolchain on the project page, with **Find the toolchain**, the approval and the
-  results of the checks.
+- `packages/agents/src/toolchains/`: `described.ts` (the object, checked with zod, as a
+  `ProjectToolchain`) and `try.ts` (the checks and the samples). `detect.ts` looks for vitest in
+  `package.json`.
+- `packages/agents/src/project.ts`: results by command instead of by file name.
+  `hidden-lines.ts`: test lines removed from what the builder gets.
+- `packages/core`: a load error's full text, for the test agent.
+- `packages/sandbox/src/deps.ts`: the install command in the cache key, and more than one folder.
+- `apps/server`: `toolchain` as an object, `GET /projects/:project/toolchain` and `POST` to `/try`
+  under it, in the same queue as runs. `apps/web`: the toolchain on the project page, with **Try**.
+
+Still to do, in B2:
+
+- `packages/agents/src/toolchains/find.ts`: the agent, its prompt and `propose_toolchain`.
+- Images by digest.
+- `apps/server`: the saved toolchains, the steps of a search with its events, and `POST` to `/find` and
+  `/approve`. Approving names the proposal you saw, so a newer one can't be approved by accident. A
+  search doesn't hold the queue while it waits for you.
+- `apps/web`: **Find the toolchain** and the approval.
 
 ## Phases
 
@@ -492,9 +491,10 @@ Still to do:
    - `toolchain: "auto"`, which finds TypeScript only at this point
 
    [What phase A settled](#what-phase-a-settled) covers how it was checked.
-2. **B1: toolchains as data, and the checks that prove them.** The object, **Try**, the samples, and
-   removing test lines from feedback. No model is involved, so all of it can be tested for free. At
+2. **B1: toolchains as data, and the checks that prove them.** Built. The object, **Try**, the samples,
+   and removing test lines from feedback. No model is involved, so all of it was tested for free. At
    this point you can use any language by writing the object yourself.
+   [What phase B1 settled](#what-phase-b1-settled) has the details.
 3. **B2: Claude finds the toolchain.** The agent, the approval, the fixing rounds, the saved file and
    the dashboard. From here you point specloop at a repo and define nothing.
 4. **C: new projects.** The starter files and the `specloop/setup` branch.
@@ -511,21 +511,31 @@ Still to do:
   names the group the file is in. In a list of failing tests, files that failed to load come first.
   More spellings of a clause ID match.
 - **The JUnit parser was tested on real reports from Jest and vitest**, plus a few small written
-  ones. It hasn't read a real pytest or Maven report yet. Phase B adds those.
+  ones. Phase B1 added the rest.
 
-For phase B:
+### What phase B1 settled
 
-- **pytest quotes the test's source** in a failure's text, and its `message` attribute can name the
-  asserted call. [What the builder is told](#what-the-builder-is-told) covers both.
-- **pytest's default report doesn't name each test's file.** The older `xunit1` format does, which
-  is why the example sets it. Confirm this on a real report. Runs now pick out the acceptance tests
-  by file name, so a report without file names would look like no clause was tested.
-- **Without a report, the runner's output goes to the builder.** That's rare with vitest, but normal
-  for a compiler error, which quotes the hidden test.
-- **Jest's JUnit report leaves out files that fail to load**, so Jest projects use its JSON report.
-- **The dependency cache key** must include the install command.
-- **The test agent's project prompt** says "with relative imports from the test file's folder", which
-  is JavaScript-specific.
+- **Seven seed projects prove it.** CI's Docker job tries Python with uv, Python with pinned
+  requirements, Go, Java with Maven, PHP with Composer, TypeScript with Jest, and Node's own test
+  runner. A scripted agent also builds a feature in the Python one.
+- **Node's own runner is the seed that runs without Docker.** It needs nothing installed, so the
+  ordinary tests use it: twelve wrong descriptions that **Try** must reject, and a whole run with a
+  repair, a regression and a passed build.
+- **Results go by command, not by file name.** Everything the acceptance command reports is the
+  feature's. So that command has to run those tests only, and **Try** checks that.
+- **The suite runs before the acceptance tests are copied in.** In a compiled language, an acceptance
+  test that doesn't compile yet would otherwise stop the project's own tests too.
+- **Some reports leave out files that don't load.** Go's does for a syntax error, and Maven writes no
+  report at all when a test doesn't compile. The reason is then taken from the lines of the output
+  that name the clause's file.
+- **`missingCode` is required**, and `acceptanceDir` is part of the object, because Maven only compiles
+  tests under `src/test/java`.
+- **Go's build cache** starts as a copy of the one the install filled, in the project's folder. It has to
+  be writable, and `/tmp` doesn't allow running the programs Go builds there.
+- **`auto` finds vitest by name** in `package.json`, so a Jest project isn't taken for a vitest one.
+- **The last try is kept in memory.** Saving it belongs with the saved toolchains in B2, and so do images
+  by digest.
+- **TypeScript runs are unchanged**: the phase A recording still matches.
 
 ## Measuring it
 
@@ -533,13 +543,12 @@ Free first, then small, with your approval for any paid run:
 
 - **Free, phase A (done):** a recorded project run before and after the move, see
   [what phase A settled](#what-phase-a-settled).
-- **Free, phase B1:** six small seed repos: Python with uv, Python with pinned requirements, Go, Java
+- **Free, phase B1 (done):** small seed repos: Python with uv, Python with pinned requirements, Go, Java
   with Maven, PHP with Composer, and TypeScript with Jest. Each has a toolchain written by hand.
   - CI's Docker job tries every one, which also gives the parser real reports from each runner.
   - Each also gets broken versions that **Try** must reject: a command that hides failures, a wrong
     report path, a test name that loses its clause ID, feedback that quotes the test.
-  - A scripted run goes through the whole loop on the Python seed: the red check, a regression, a
-    passed run and a patch.
+  - A scripted run goes through the whole loop on the Python seed.
   - The phase A recording must stay the same for TypeScript.
 - **Free, phase B2:** the same seeds with a scripted agent: a good proposal, one that needs a fix, one
   that changes the install (and must ask again), and one that gives up.

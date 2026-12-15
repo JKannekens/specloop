@@ -126,6 +126,10 @@ export function describedToolchain(d: ToolchainDescription): ProjectToolchain {
     run: fill(d[covers].run, p),
     report: d[covers].report,
     parse: (report, output) => (d.format === "jest-json" ? fromJest(report, missingSource) : fromJUnit(report, output, d.loadError, missingSource)),
+    unreported(file, output) {
+      const printed = clauseIdsIn(file).map((id) => linesAboutClause(output, id)).filter(Boolean);
+      return printed.length ? explained(file, printed, missingSource) : undefined;
+    },
   });
   return {
     name: d.name,

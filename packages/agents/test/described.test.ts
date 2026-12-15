@@ -107,6 +107,13 @@ describe("tryToolchain", () => {
     expect(problems[check]).toMatch(detail);
   });
 
+  it("accepts a runner whose report leaves out files that don't load, as Go's does", async () => {
+    const drop = `node -e 'const fs = require("fs"), f = ".specloop/acceptance.xml"; fs.writeFileSync(f, fs.readFileSync(f, "utf8").replace(/<testcase name="[^"]*[.]test[.]js"[^]*?<.testcase>/g, ""))'`;
+    const r = await (await attempt({ loadError: undefined, acceptance: { ...NODE_TEST.acceptance, run: `${NODE_TEST.acceptance.run}; code=$?; ${drop}; exit $code` } })).result();
+    expect(r.checks.filter((c) => !c.ok)).toEqual([]);
+    expect(r.ok).toBe(true);
+  });
+
   it("accepts a project without tests, and says when samples are missing", async () => {
     const { "test/math.test.js": _, ...files } = PROJECT;
     const r = await (await attempt({ samples: undefined, suite: { ...NODE_TEST.suite, run: "true" } }, files)).result();
@@ -192,7 +199,7 @@ describe("a run on a described toolchain", () => {
 
     expect(events.filter((e) => e.type === "verify")).toMatchObject([
       { summary: { results: [{ status: "passed" }, { status: "failed", failures: [expect.stringContaining("3 !== 0")] }] }, regressions: [{ name: "test adds" }] },
-      { summary: { results: [{ status: "error" }, { status: "error" }] }, regressions: [{ name: "test adds", message: "This test didn't run." }] },
+      { summary: { results: [{ status: "error" }, { status: "error" }] }, regressions: [{ name: "test adds", message: expect.stringMatching(/^This test didn't run\. The end of what the suite printed:[^]*SyntaxError/) }] },
       { summary: { allPassed: true }, regressions: [] },
     ]);
     expect(JSON.stringify(events.filter((e) => e.type === "verify"))).not.toContain('"output"');

@@ -1,4 +1,4 @@
-import type { TestReport } from "@specloop/core";
+import type { LoadError, TestReport } from "@specloop/core";
 import type { DepsRecipe } from "@specloop/sandbox";
 import type { ToolchainPrompts } from "../toolchain.js";
 
@@ -85,6 +85,11 @@ export interface TestCommand {
   report: string;
   /** Reads a report file. `output` is what the command printed, for what the report leaves out. */
   parse(report: string, output: string): TestReport;
+  /**
+   * For runners whose report leaves out files that don't load: why an acceptance test file has no
+   * result, from what the command printed. Undefined when it doesn't say.
+   */
+  unreported?(file: string, output: string): LoadError | undefined;
   /** Files specloop writes before it runs the command, by path in the project. */
   files?: Readonly<Record<string, string>>;
 }

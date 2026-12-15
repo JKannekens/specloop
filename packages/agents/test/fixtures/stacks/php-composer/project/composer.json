@@ -1,5 +1,5 @@
 {
   "name": "example/shop",
-  "require-dev": { "phpunit/phpunit": "11.5.2" },
+  "require-dev": { "phpunit/phpunit": "^11.5" },
   "autoload": { "psr-4": { "Shop\\": "src/" } }
 }

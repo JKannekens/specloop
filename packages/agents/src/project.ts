@@ -1,5 +1,5 @@
 import { realpath } from "node:fs/promises";
-import { linesAboutClause, mapResults, summarizeFailure, type Clause, type ClauseResult, type TestReport, type VerificationSummary } from "@specloop/core";
+import { clauseIdsIn, linesAboutClause, mapResults, summarizeFailure, type Clause, type ClauseResult, type TestReport, type VerificationSummary } from "@specloop/core";
 import { globToRegExp, linkDeps, matchesAny, Sandbox, Workspace, type Deps, type Executor } from "@specloop/sandbox";
 import { withoutTestLines } from "./hidden-lines.js";
 import type { AgentToolchain } from "./toolchain.js";
@@ -221,7 +221,7 @@ export class ProjectLayout {
   private async suiteIn(sb: Sandbox): Promise<{ passed: string[]; failing: string[]; files: string[] }> {
     const report: TestReport = { loadErrors: [], tests: [] };
     for (const c of this.lang.testCommands(this.facts, "all")) {
-      if (c.covers !== "acceptance") merge(report, await this.runCommand(sb, c));
+      if (c.covers !== "acceptance") merge(report, (await this.runCommand(sb, c)).report);
     }
     const roots = await rootsOf(sb);
     const results = [...suiteResults(report, roots, this.featureTestsDir)];
@@ -249,7 +249,7 @@ export class ProjectLayout {
       await this.copyAcceptanceTests(tests, sb);
       const all: TestReport = { loadErrors: [], tests: [] };
       for (const c of this.lang.testCommands(this.facts, "acceptance")) {
-        merge(all, this.acceptanceOnly(await this.runCommand(sb, c), await rootsOf(sb), c));
+        merge(all, this.acceptanceOnly((await this.runCommand(sb, c)).report, await rootsOf(sb), c));
       }
       return all;
     } catch (e) {
@@ -282,6 +282,7 @@ export class ProjectLayout {
       const regressions: SuiteFailure[] = [];
       let noAcceptance: NoReport | undefined;
       let suiteRan = true;
+      let suiteOutput = "";
       let copied = false;
       for (const c of this.lang.testCommands(this.facts, "all")) {
         // The suite alone runs before the acceptance tests are there: in a compiled language, one
@@ -295,8 +296,9 @@ export class ProjectLayout {
           throw e;
         });
         if (!(run instanceof NoReport)) {
-          if (c.covers !== "suite") merge(acceptance, this.acceptanceOnly(run, roots, c));
-          if (c.covers !== "acceptance") merge(suite, run);
+          if (c.covers !== "suite") merge(acceptance, this.acceptanceOnly(run.report, roots, c));
+          if (c.covers !== "acceptance") merge(suite, run.report);
+          if (c.covers === "suite" && run.failed) suiteOutput = run.output;
         } else if (c.covers === "suite") {
           suiteRan = false;
           regressions.push({ name: "The project's test suite", message: withoutTestLines(run.message.slice(0, 2000), sources) });
@@ -311,7 +313,13 @@ export class ProjectLayout {
         for (const name of opts.baseline.passed) {
           const now = results.get(name) ?? results.get(name.split(" > ")[0]!);
           if (now?.passed) continue;
-          regressions.push({ name, message: withoutTestLines(now?.message ?? "This test didn't run.", sources) });
+          let message = now?.message ?? "This test didn't run.";
+          if (!now && suiteOutput) {
+            // Often the code or a test file doesn't compile, and only the output says so. Once is enough.
+            message += ` The end of what the suite printed:\n${suiteOutput.slice(-2000)}`;
+            suiteOutput = "";
+          }
+          regressions.push({ name, message: withoutTestLines(message, sources) });
         }
       }
       let typecheckErrors: string | undefined;
@@ -350,7 +358,7 @@ export class ProjectLayout {
   }
 
   /** Runs one test command and reads its report. Throws NoReport when there is none. */
-  private async runCommand(sb: Sandbox, c: TestCommand): Promise<TestReport> {
+  private async runCommand(sb: Sandbox, c: TestCommand): Promise<{ report: TestReport; output: string; failed: boolean }> {
     const ws = sb.workspace;
     // A report from an earlier command, or one the project keeps in git, isn't this command's.
     for (const f of await reportFiles(ws, c.report)) await ws.delete(f);
@@ -375,11 +383,20 @@ export class ProjectLayout {
     }
     if (!found.length) {
       // Some runners write no report when there's nothing to run.
-      if (c.covers === "suite" && !r.timedOut && !this.run.baseFiles.some((f) => this.lang.isTestFile(f))) return report;
+      if (c.covers === "suite" && !r.timedOut && !this.run.baseFiles.some((f) => this.lang.isTestFile(f))) return { report, output, failed: false };
       const why = r.timedOut ? `it took longer than ${Math.round(this.suiteTimeout() / 1000)} seconds` : clean((r.stderr || r.stdout).trim().slice(-2000), sb.workspace.root);
       throw new NoReport(`The project's tests didn't run: ${why}`, output);
     }
-    return report;
+    const failed = r.code !== 0;
+    if (failed && c.unreported && c.covers !== "suite") {
+      const seen = new Set([...report.tests.map((t) => t.name), ...report.loadErrors.map((e) => e.file)].flatMap(clauseIdsIn));
+      for (const f of await ws.list(this.featureTestsDir).catch(() => [])) {
+        if (!clauseIdsIn(f).length || clauseIdsIn(f).some((id) => seen.has(id))) continue;
+        const error = c.unreported(f, output);
+        if (error) report.loadErrors.push(error);
+      }
+    }
+    return { report, output, failed };
   }
 
   /** The results that are the feature's own. A command for the acceptance tests alone may not name any files. */

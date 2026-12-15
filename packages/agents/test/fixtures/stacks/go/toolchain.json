@@ -2,27 +2,30 @@
   "name": "go",
   "image": "golang:1.23-bookworm",
   "install": {
-    "command": "mkdir -p .gobin && GOBIN=\"$PWD/.gobin\" GOPATH=/tmp/go GOCACHE=/tmp/gocache go install gotest.tools/gotestsum@v1.12.0",
+    "command": "export GOCACHE=\"$PWD/.gocache\" GOMODCACHE=\"$PWD/.gomod\" GOFLAGS=-modcacherw && go mod download && mkdir -p .gobin && GOBIN=\"$PWD/.gobin\" go install gotest.tools/gotestsum@v1.12.0 && { go test -run '^$' ./... || true; }",
     "inputs": [
-      "go.mod"
+      "go.mod",
+      "go.sum"
     ],
     "folders": [
-      ".gobin"
+      ".gobin",
+      ".gomod",
+      ".gocache"
     ]
   },
   "env": {
-    "GOPATH": "/tmp/go",
     "GOCACHE": "/work/.specloop/gocache",
+    "GOMODCACHE": "/work/.gomod",
+    "GOTMPDIR": "/work/.specloop/gotmp",
     "GOPROXY": "off",
-    "GOFLAGS": "-mod=readonly",
-    "GOTMPDIR": "/work/.specloop/gotmp"
+    "GOTOOLCHAIN": "local"
   },
   "suite": {
-    "run": "mkdir -p .specloop/gotmp && .gobin/gotestsum --junitfile .specloop/suite.xml -- ./...",
+    "run": "mkdir -p .specloop/gotmp && { [ -d .specloop/gocache ] || cp -R .gocache .specloop/gocache; } && .gobin/gotestsum --junitfile .specloop/suite.xml -- ./...",
     "report": ".specloop/suite.xml"
   },
   "acceptance": {
-    "run": "mkdir -p .specloop/gotmp && .gobin/gotestsum --junitfile .specloop/acceptance.xml -- ./{dir}/...",
+    "run": "mkdir -p .specloop/gotmp && { [ -d .specloop/gocache ] || cp -R .gocache .specloop/gocache; } && .gobin/gotestsum --junitfile .specloop/acceptance.xml -- ./{dir}/...",
     "report": ".specloop/acceptance.xml"
   },
   "acceptanceFile": "{clause}/acceptance_test.go",
@@ -32,11 +35,11 @@
   "loadError": "^TestMain$",
   "missingCode": "undefined: \\w+\\.\\w+|no required module provides package|is not in std",
   "checks": {
-    "typecheck": "mkdir -p .specloop/gotmp && go vet ./...",
-    "test": "mkdir -p .specloop/gotmp && go test ./..."
+    "typecheck": "mkdir -p .specloop/gotmp && { [ -d .specloop/gocache ] || cp -R .gocache .specloop/gocache; } && go vet ./...",
+    "test": "mkdir -p .specloop/gotmp && { [ -d .specloop/gocache ] || cp -R .gocache .specloop/gocache; } && go test ./..."
   },
   "prompts": {
-    "language": "Use Go 1.23 and its standard library.",
+    "language": "Use Go 1.23, its standard library and the modules in go.mod.",
     "testFramework": "Use the testing package, in package acceptance.",
     "testNames": "Start every test function's name with Test and its clause ID, written with underscores: TestUS1_AS2_redirects. Never mention another clause's ID in a test's name.",
     "testImports": "by their import path (example.com/shop)"
