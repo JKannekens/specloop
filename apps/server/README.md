@@ -164,11 +164,13 @@ By default a run starts from an empty `src/`, which suits a new, self-contained 
 **The toolchain.** With `auto`, a run uses the toolchain that fits the project's files at its commit,
 and records it as `toolchain`. `typescript-vitest` fits a project with a `package.json` at its root.
 If none fits, `POST /runs` answers `400` with the reason and no run is created. Set `toolchain` by
-name to skip the check. Other languages are next ([design](../../docs/design/stacks.md)).
+name to skip the check. Next, Claude works out the toolchain for projects in any other language
+([design](../../docs/design/stacks.md)).
 
 Project mode needs `root` to be in a git repository with a commit. For `typescript-vitest`, Docker
-uses `node:<major>-bookworm-slim`; the local sandbox installs and runs on the host. Everything an agent reads goes to the model, so `"code": "project"` is also the decision
-to send it the project's files (except the ones left out).
+uses `node:<major>-bookworm-slim`; the local sandbox installs and runs on the host. Everything an
+agent reads goes to the model, so `"code": "project"` is also the decision to send it the project's
+files (except the ones left out).
 
 | Setting           | Sets                                                    | Default             |
 | ----------------- | ------------------------------------------------------- | ------------------- |
