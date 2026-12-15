@@ -2,10 +2,20 @@ import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { parseSpec, planIssues } from "@specloop/core";
+import { fromJUnitXml, parseSpec, planIssues } from "@specloop/core";
 import { headCommit, LocalExecutor, makePatch, snapshotCommit } from "@specloop/sandbox";
 import { afterEach, describe, expect, it } from "vitest";
-import { ProjectLayout, runFeature, ScriptedLLM, toolUse, wrapperConfig, type RunEvent } from "../src/index.js";
+import {
+  detectToolchain,
+  ProjectLayout,
+  runFeature,
+  ScriptedLLM,
+  toolUse,
+  typescriptVitestProject,
+  wrapperConfig,
+  type ProjectToolchain,
+  type RunEvent,
+} from "../src/index.js";
 
 const temps: string[] = [];
 afterEach(async () => {
@@ -73,7 +83,7 @@ async function setup() {
   const baseFiles = await snapshotCommit(repo, await headCommit(repo), baseDir);
   const depsDir = await temp();
   await symlink(join(__dirname, "../../sandbox/node_modules"), join(depsDir, "node_modules"), "dir");
-  return { repo, baseDir, baseFiles, deps: { dir: depsDir, paths: ["node_modules"] } };
+  return { repo, baseDir, baseFiles, deps: { dir: depsDir, paths: ["node_modules"], scratch: ["node_modules/.vite", "node_modules/.vite-temp"] } };
 }
 
 describe("runFeature on a project's existing code", () => {
@@ -173,14 +183,23 @@ describe("ProjectLayout", () => {
 
   it("runs vitest in the package the acceptance tests are in, with its config and checks", () => {
     const l = layout(["package.json", "packages/core/package.json", "packages/core/tsconfig.json", "packages/core/vitest.config.mts"]);
-    expect(l.vitestRoot).toBe("packages/core");
-    expect(l.vitestConfig).toBe("vitest.config.mts");
     expect(l.checks).toEqual({
       typecheck: "cd 'packages/core' && npx tsc --noEmit -p .",
       test: "cd 'packages/core' && npx vitest run --reporter=dot --passWithNoTests",
     });
     expect(l.toolchain.testFile("US1-AS2")).toBe("packages/core/tests/acceptance/004-x/US1-AS2.test.ts");
     expect(layout(["package.json"], { checks: { lint: "npx eslint ." } }).checks).toEqual({ lint: "npx eslint ." });
+
+    const project = (files: string[]) => ({ files: new Set(files), acceptanceDir: "packages/core/tests/acceptance", featureDir: "packages/core/tests/acceptance/004-x", featureId: "004-x" });
+    const [inPackage] = typescriptVitestProject.testCommands(project(["package.json", "packages/core/package.json", "packages/core/vitest.config.mts"]), "acceptance");
+    expect(inPackage).toMatchObject({
+      run: "cd 'packages/core' && npx vitest run --config vitest.specloop.config.mjs --reporter=json --outputFile=.specloop/report.json --passWithNoTests 'tests/acceptance/004-x/'",
+      report: "packages/core/.specloop/report.json",
+    });
+    expect(inPackage!.files!["packages/core/vitest.specloop.config.mjs"]).toContain('from "./vitest.config.mts"');
+    const [atRoot] = typescriptVitestProject.testCommands(project(["package.json", "vite.config.ts"]), "all");
+    expect(atRoot!.run).toBe("npx vitest run --config vitest.specloop.config.mjs --reporter=json --outputFile=.specloop/report.json --passWithNoTests");
+    expect(atRoot!.files!["vitest.specloop.config.mjs"]).toContain('from "./vite.config.ts"');
   });
 
   it("protects tests, manifests, config, specs and acceptance tests from the builder", () => {
@@ -217,6 +236,122 @@ describe("ProjectLayout", () => {
     expect(c).toContain('"tests/acceptance/004-x/**/*.test.ts"');
     expect(wrapperConfig(undefined, "t")).toContain("const loaded = {};");
   });
+});
+
+describe("typescriptVitestProject", () => {
+  it("runs in the Node version from the settings, else .nvmrc, else 22", async () => {
+    const dir = await temp();
+    await put(dir, { ".nvmrc": "v20.11.0\n" });
+    const image = (files: string[], node: number | "auto") => typescriptVitestProject.image({ dir, files }, { node });
+    expect(await image([".nvmrc"], "auto")).toBe("node:20-bookworm-slim");
+    expect(await image([], "auto")).toBe("node:22-bookworm-slim");
+    expect(await image([".nvmrc"], 24)).toBe("node:24-bookworm-slim");
+  });
+});
+
+describe("detectToolchain", () => {
+  it("picks the toolchain that fits the project's files, or says why none does", () => {
+    expect(detectToolchain(["package.json", "src/a.ts"]).toolchain).toBe(typescriptVitestProject);
+    expect(detectToolchain(["pyproject.toml", "web/package.json"]).problem).toBe(
+      'No toolchain fits the project\'s files. specloop knows typescript-vitest (a package.json at the project\'s root). If one of these is right, set "toolchain" in the project\'s settings.',
+    );
+    const other: ProjectToolchain = { ...typescriptVitestProject, name: "other" };
+    expect(detectToolchain(["package.json"], [typescriptVitestProject, other]).problem).toMatch(/^The project's files fit more than one toolchain: typescript-vitest, other\./);
+  });
+});
+
+/**
+ * A toolchain that shares nothing with Node: shell scripts as tests, JUnit XML reports, separate
+ * commands for the suite and the acceptance tests, and clause IDs written as identifiers.
+ */
+const SHELL: ProjectToolchain = {
+  name: "shell",
+  detect: (files) => files.has("run-tests.sh"),
+  looksFor: "a run-tests.sh",
+  image: async () => "busybox",
+  deps: { plan: () => undefined, isManifest: () => false, folder: "env", scratch: [] },
+  env: {},
+  isTestFile: (p) => p.endsWith("_test.sh"),
+  acceptanceFile: (p, id) => `${p.featureDir}/${id.replace("-", "_")}_test.sh`,
+  testCommands: (p, only) => {
+    const run = (dir: string, report: string) => ({ run: `sh run-tests.sh ${dir} > ${report}`, report, parse: (xml: string) => fromJUnitXml(xml, { loadError }) });
+    const acceptance = run(p.featureDir, "acceptance.xml");
+    return only === "acceptance" ? [acceptance] : [run("tests", "suite.xml"), acceptance];
+  },
+  missingSource: /not found/,
+  protect: [{ globs: ["/run-tests.sh"], refusal: "the test runner", summary: "run-tests.sh" }],
+  defaultChecks: () => ({ test: "sh run-tests.sh tests" }),
+  prompts: { testNames: "Name tests after the clause.", testFramework: "Write shell scripts.", language: "Use POSIX shell.", needlessChecks: "nothing" },
+};
+const loadError = (c: { name: string; file: string; problems: { kind: string; message: string }[] }) =>
+  c.problems[0]?.kind === "error" ? { file: c.file, message: c.problems[0].message } : undefined;
+
+/** Runs each *_test.sh in a folder. A script that can't load the code (exit 127) is an <error>. */
+const RUNNER = `echo '<testsuites><testsuite>'
+for f in "$1"/*_test.sh; do
+  echo "<testcase file='$f' name='$(basename "$f" .sh)'>"
+  out=$(sh "$f" 2>&1); code=$?
+  if [ $code = 127 ]; then echo "<error message='src/clamp.sh not found'/>"; elif [ $code != 0 ]; then echo "<failure message='$out'/>"; fi
+  echo '</testcase>'
+done
+echo '</testsuite></testsuites>'
+`;
+
+describe("a toolchain for another language", () => {
+  it("goes through the whole loop: baseline, red check, regression, feedback and pass", async () => {
+    const baseDir = await temp();
+    const files = { "run-tests.sh": RUNNER, "src/add.sh": "echo $(($1 + $2))\n", "tests/add_test.sh": '[ "$(sh src/add.sh 2 3)" = 5 ] || { echo "add is broken"; exit 1; }\n' };
+    await put(baseDir, files);
+    const test = (input: number, want: number) => `[ -f src/clamp.sh ] || exit 127\ngot=$(sh src/clamp.sh ${input})\n[ "$got" = ${want} ] || { echo "got $got"; exit 1; }\n`;
+    const llm = new ScriptedLLM()
+      .on(
+        /^You are the test author/,
+        [
+          // The clause ID as an identifier: as in a Python function name.
+          toolUse("write_file", { path: "acceptance/003-clamp/US1_AS1_test.sh", content: `# test_US1_AS1\n${test(5, 3)}` }),
+          toolUse("write_file", { path: "acceptance/003-clamp/US1_AS2_test.sh", content: `# test_US1_AS2\n${test(-1, 0)}` }),
+        ],
+        [toolUse("finish", { summary: "ok" })],
+      )
+      .on(
+        /^You are the builder/,
+        [
+          toolUse("write_file", { path: "run-tests.sh", content: "" }),
+          toolUse("write_file", { path: "tests/add_test.sh", content: "" }),
+          toolUse("write_file", { path: "src/add.sh", content: "echo 0\n" }),
+          toolUse("write_file", { path: "src/clamp.sh", content: "echo 3\n" }),
+        ],
+        [toolUse("finish", { summary: "one" })],
+        [
+          toolUse("write_file", { path: "src/add.sh", content: files["src/add.sh"] }),
+          toolUse("write_file", { path: "src/clamp.sh", content: "if [ $1 -lt 0 ]; then echo 0; else echo 3; fi\n" }),
+        ],
+        [toolUse("finish", { summary: "two" })],
+      );
+    const events: RunEvent[] = [];
+    const result = await runFeature({
+      llm,
+      executor: new LocalExecutor(await temp()),
+      spec: parseSpec(SPEC),
+      plan: PLAN,
+      project: { toolchain: SHELL, baseDir, baseFiles: Object.keys(files), featureId: "003-clamp", acceptanceDir: "acceptance" },
+      onEvent: (e) => events.push(e),
+    });
+
+    expect(result).toMatchObject({ status: "passed", iterations: 2, vacuous: [] });
+    expect(events.find((e) => e.type === "baseline")).toMatchObject({ passed: 1, failed: 0 });
+    expect(events.filter((e) => e.type === "verify")).toMatchObject([
+      {
+        summary: { results: [{ id: "US1-AS1", status: "passed" }, { id: "US1-AS2", status: "failed", failures: ["got 3"] }] },
+        regressions: [{ name: "tests/add_test.sh > add_test", message: "add is broken" }],
+      },
+      { summary: { allPassed: true }, regressions: [] },
+    ]);
+    const builder = llm.calls.filter((c) => /^You are the builder/.test(c.system));
+    expect(builder[0]!.system).toContain("You can't change: the project's existing test files; the acceptance tests in acceptance/; run-tests.sh; .specify/");
+    expect(builder[0]!.system).not.toMatch(/vitest|TypeScript|package\.json/);
+    expect(JSON.stringify(builder[1]!.messages)).toContain("run-tests.sh is protected: you can't change the test runner.");
+  }, 60_000);
 });
 
 describe("planIssues", () => {

@@ -273,10 +273,11 @@ describe("runs on a project's existing code", () => {
   it("says in the run's header which commit it built on", () => {
     const html = text(
       renderToStaticMarkup(
-        <LiveView meta={meta({ code: "project", baseCommit: "4fcd2701e3b", dirty: true, state: "running" })} events={events} clauses={clauses} title="Clamp" connection="live" />,
+        <LiveView meta={meta({ code: "project", baseCommit: "4fcd2701e3b", toolchain: "typescript-vitest", dirty: true, state: "running" })} events={events} clauses={clauses} title="Clamp" connection="live" />,
       ),
     );
     expect(html).toContain("builds on 4fcd270 · uncommitted changes left out");
+    expect(html).toContain("toolchain typescript-vitest");
     expect(html).toContain("regression · src/math.test.ts > adds");
     expect(html).toContain("Builder Attempt 1 done · 3 turns · changes the project, not its tests");
     expect(html).not.toContain("writes src/ only");
@@ -290,12 +291,13 @@ describe("runs on a project's existing code", () => {
       id: "shop",
       name: "Shop",
       specsDir: "specs",
-      settings: { toolchain: "typescript-vitest", model: "claude-opus-5-5", effort: "high", maxIterations: 4, tokenBudget: 3_000_000, code: "project", acceptanceDir: "tests/acceptance" },
+      settings: { toolchain: "auto", model: "claude-opus-5-5", effort: "high", maxIterations: 4, tokenBudget: 3_000_000, code: "project", acceptanceDir: "tests/acceptance" },
       constitution: null,
       features: 1,
     } satisfies ProjectDetail;
     const html = text(renderToStaticMarkup(<SettingsList p={p} />));
     expect(html).toContain("Builds on the project's code at HEAD");
+    expect(html).toContain("Toolchain auto · picked from the project's files");
     expect(html).toContain("Acceptance tests tests/acceptance/<feature>/");
   });
 });

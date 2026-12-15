@@ -6,18 +6,21 @@ import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   ApplyRefused,
+  commitFiles,
   commitToBranch,
   DockerExecutor,
   headCommit,
   hasUncommittedChanges,
   installPlan,
-  depsScratch,
   linkDeps,
+  LocalExecutor,
   makePatch,
   matchesAny,
+  nodeDeps,
   prepareDeps,
   snapshotCommit,
   Workspace,
+  type DepsRecipe,
   type Installer,
 } from "../src/index.js";
 
@@ -87,6 +90,7 @@ describe("snapshotCommit", () => {
 
     const dest = await temp();
     const files = await snapshotCommit(root, commit, dest, ["fixtures/"]);
+    expect(await commitFiles(root, commit, ["fixtures/"])).toEqual(files);
     expect(files).toEqual(["package.json", "src/a.ts"]);
     expect(await readFile(join(dest, "src/a.ts"), "utf8")).toBe("export const a = 1;\n");
   });
@@ -95,6 +99,7 @@ describe("snapshotCommit", () => {
     const root = await repo({ "apps/web/package.json": "{}", "apps/web/src/x.ts": "x", "other/y.ts": "y" });
     const dest = await temp();
     const files = await snapshotCommit(join(root, "apps/web"), await headCommit(root), dest);
+    expect(await commitFiles(join(root, "apps/web"), await headCommit(root))).toEqual(files);
     expect(files).toEqual(["package.json", "src/x.ts"]);
   });
 
@@ -213,11 +218,11 @@ describe("dependencies", () => {
       await put(dir, { "node_modules/dep/index.js": "module.exports = 1;", "packages/a/node_modules/b/index.js": "b" });
       return { code: 0, stdout: "", stderr: "", timedOut: false, durationMs: 1 };
     };
-    const opts = { snapshotDir: snapshot, files: Object.keys(files), cacheDir, image: "node:22-bookworm-slim", install };
+    const opts = { recipe: nodeDeps, snapshotDir: snapshot, files: Object.keys(files), cacheDir, image: "node:22-bookworm-slim", install };
     const first = await prepareDeps(opts);
     expect(first).toMatchObject({ cached: false, paths: ["node_modules", "packages/a/node_modules"] });
     const again = await prepareDeps(opts);
-    expect(again).toMatchObject({ cached: true, dir: first.dir, paths: first.paths });
+    expect(again).toMatchObject({ cached: true, dir: first.dir, paths: first.paths, scratch: first.scratch });
     expect(calls).toEqual(["npm ci --no-audit --no-fund"]);
     // The snapshot itself is untouched.
     await expect(stat(join(snapshot, "node_modules"))).rejects.toThrow();
@@ -233,8 +238,8 @@ describe("dependencies", () => {
     expect(linked.ino).toBe(cached.ino);
     expect(await readFile(join(ws, "packages/a/node_modules/b/index.js"), "utf8")).toBe("b");
     // Vite and Vitest write in node_modules: each workspace has its own empty folders for that.
-    expect(depsScratch(first)).toEqual(["node_modules/.vite", "node_modules/.vite-temp", "packages/a/node_modules/.vite", "packages/a/node_modules/.vite-temp"]);
-    for (const s of depsScratch(first)) expect((await stat(join(ws, s))).isDirectory()).toBe(true);
+    expect(first.scratch).toEqual(["node_modules/.vite", "node_modules/.vite-temp", "packages/a/node_modules/.vite", "packages/a/node_modules/.vite-temp"]);
+    for (const s of first.scratch) expect((await stat(join(ws, s))).isDirectory()).toBe(true);
     expect(existsSync(join(first.dir, "node_modules/.vite"))).toBe(false);
   });
 
@@ -242,9 +247,45 @@ describe("dependencies", () => {
     const snapshot = await temp();
     await put(snapshot, { "package.json": "{}", "package-lock.json": "{}" });
     const install: Installer = async () => ({ code: 1, stdout: "", stderr: "npm ERR! 404 Not Found: left-pad", timedOut: false, durationMs: 1 });
-    await expect(prepareDeps({ snapshotDir: snapshot, files: ["package.json", "package-lock.json"], cacheDir: await temp(), image: "i", install })).rejects.toThrow(
+    await expect(prepareDeps({ recipe: nodeDeps, snapshotDir: snapshot, files: ["package.json", "package-lock.json"], cacheDir: await temp(), image: "i", install })).rejects.toThrow(
       /npm ci --no-audit --no-fund\) failed:\nnpm ERR! 404/,
     );
+  });
+});
+
+describe("a dependency recipe", () => {
+  it("installs another language's dependencies into its own folder", async () => {
+    const snapshot = await temp();
+    await put(snapshot, { "deps.lock": "1", "deps.toml": "a" });
+    const recipe: DepsRecipe = {
+      plan: (files) => (files.includes("deps.lock") ? { lockfile: "deps.lock", command: "fetch", ifEmpty: "nothing was installed" } : undefined),
+      isManifest: (p) => p === "deps.toml",
+      folder: "env",
+      scratch: ["cache"],
+    };
+    const install: Installer = async (dir) => {
+      await put(dir, { "env/lib.txt": "x" });
+      return { code: 0, stdout: "", stderr: "", timedOut: false, durationMs: 1 };
+    };
+    const opts = { recipe, snapshotDir: snapshot, files: ["deps.lock", "deps.toml"], cacheDir: await temp(), image: "i", install };
+    const first = await prepareDeps(opts);
+    expect(first).toMatchObject({ paths: ["env"], scratch: ["env/cache"], cached: false });
+    // The manifest is part of the key, like the lockfile.
+    await writeFile(join(snapshot, "deps.toml"), "b");
+    expect((await prepareDeps(opts)).dir).not.toBe(first.dir);
+
+    await expect(prepareDeps({ ...opts, cacheDir: await temp(), install: async () => ({ code: 0, stdout: "", stderr: "", timedOut: false, durationMs: 1 }) })).rejects.toThrow("nothing was installed");
+    expect(await prepareDeps({ ...opts, files: [] })).toMatchObject({ paths: [], scratch: [], cached: true });
+  });
+});
+
+describe("extra environment for a toolchain's commands", () => {
+  it("reaches containers and local commands", async () => {
+    const args = new DockerExecutor({ env: { GOPROXY: "off" } }).buildArgs("/w", "true", "n");
+    expect(args[args.indexOf("GOPROXY=off") - 1]).toBe("-e");
+    const ws = await temp();
+    const r = await new LocalExecutor(ws, { GOPROXY: "off" }).run(ws, 'echo "$GOPROXY $CI"', { timeoutMs: 10_000 });
+    expect(r.stdout).toBe("off 1\n");
   });
 });
 

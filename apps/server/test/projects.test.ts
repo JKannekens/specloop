@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -57,6 +58,21 @@ describe("loadProjects", () => {
       await write([{ id: "shop", root: "shop", settings }]);
       expect(() => loadProjects(opts), JSON.stringify(settings)).toThrow(/settings/);
     }
+  });
+
+  it("picks the toolchain from the files by default on existing code, and never from an empty src/", async () => {
+    execFileSync("git", ["init", "-q"], { cwd: join(dir, "shop") });
+    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "base"], { cwd: join(dir, "shop") });
+    const toolchain = async (settings: object) => {
+      await write([{ id: "shop", root: "shop", settings }]);
+      const [p] = loadProjects(opts);
+      return [p!.settings.toolchain, p!.sources.toolchain];
+    };
+    expect(await toolchain({ code: "project" })).toEqual(["auto", "default"]);
+    expect(await toolchain({ code: "project", toolchain: "typescript-vitest" })).toEqual(["typescript-vitest", "project"]);
+    expect(await toolchain({})).toEqual(["typescript-vitest", "default"]);
+    await expect(toolchain({ toolchain: "auto" })).rejects.toThrow(/toolchain "auto" needs code "project"/);
+    await expect(toolchain({ code: "project", toolchain: "cobol" })).rejects.toThrow(/unknown toolchain "cobol" \(known: auto, typescript-vitest\)/);
   });
 
   it("runs projects on the API unless they or SPECLOOP_BACKEND choose Claude Code", async () => {

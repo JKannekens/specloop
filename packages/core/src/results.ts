@@ -1,5 +1,23 @@
 import type { Clause } from "./types.js";
 
+/** What a test runner reported, in one shape for every runner. */
+export interface TestReport {
+  /** Files that failed to load: a syntax error, a failed import, a compile error. */
+  loadErrors: { file: string; message: string }[];
+  tests: ReportedTest[];
+}
+
+export interface ReportedTest {
+  /** The test's file as the runner names it: an absolute path, a relative one, or "" when it doesn't say. */
+  file: string;
+  /** The test's full name, with its describe blocks or class. */
+  name: string;
+  /** "passed", "failed", or the runner's own word for a test that didn't run ("skipped", "todo"). */
+  status: string;
+  /** Why it failed: one message per failure. */
+  messages: string[];
+}
+
 /** The subset of vitest's `--reporter=json` output that verification needs. */
 export interface VitestReport {
   success: boolean;
@@ -14,6 +32,16 @@ export interface VitestReport {
       failureMessages?: string[];
     }[];
   }[];
+}
+
+/** Vitest's JSON report. A failed file with no tests in it is one that failed to load. */
+export function fromVitestJson(report: VitestReport): TestReport {
+  const out: TestReport = { loadErrors: [], tests: [] };
+  for (const f of report.testResults) {
+    if (f.assertionResults.length === 0 && f.status === "failed") out.loadErrors.push({ file: f.name, message: f.message ?? "" });
+    for (const a of f.assertionResults) out.tests.push({ file: f.name, name: a.fullName, status: a.status, messages: a.failureMessages ?? [] });
+  }
+  return out;
 }
 
 export type ClauseStatus = "passed" | "failed" | "error" | "untested";
@@ -34,10 +62,20 @@ export interface VerificationSummary {
   allPassed: boolean;
 }
 
-const ID_RE = /\b(US\d+-AS\d+|FR-\d+|NFR-\d+|SC-\d+|EC-\d+)\b/g;
+/**
+ * A clause ID however a language spells it. A test name is an identifier in many languages, so
+ * US1-AS2 may be written US1_AS2, us1_as2 or US1AS2, and FR-003 may be FR_003 or fr_003.
+ * - FR, NFR, SC and EC need their separator: "EC2" in a test name is more likely a server than a clause.
+ * - The ID starts a word, or a capitalized part of one: `test_US1_AS2`, `testUS1_AS2`.
+ * - Only a digit or a lowercase letter right after the number means it's something else, so the
+ *   class name `US1_AS2Test` counts and `US1-AS2nd` doesn't.
+ */
+const ID_RE = /(?:(?<![A-Za-z0-9])|(?<=[a-z])(?=[A-Z]))(?:[Uu][Ss](\d+)[-_]?[Aa][Ss](\d+)|([Nn]?[Ff][Rr]|[Ss][Cc]|[Ee][Cc])[-_](\d+))(?![0-9a-z])/g;
 
-function idsIn(s: string): string[] {
-  return [...new Set([...s.matchAll(ID_RE)].map((m) => m[1]!))];
+/** The clause IDs in a test or file name, written as in the spec (US1-AS2, FR-003), without repeats. */
+export function clauseIdsIn(s: string): string[] {
+  const ids = [...s.matchAll(ID_RE)].map((m) => (m[1] !== undefined ? `US${m[1]}-AS${m[2]}` : `${m[3]!.toUpperCase()}-${m[4]}`));
+  return [...new Set(ids)];
 }
 
 /** Shorten a failure message to its first few lines and strip stack frames and host paths. */
@@ -52,36 +90,30 @@ export function summarizeFailure(msg: string, maxLines = 6): string {
 }
 
 /**
- * Map a vitest JSON report back to spec clauses.
+ * Map a test report back to spec clauses.
  * A test belongs to a clause when its name contains the clause ID ("US1-AS2: ...").
  * A test file that fails to load (syntax error, missing module) marks every clause
  * named in its file name as "error", e.g. tests/US1-AS2.test.ts.
  */
-export function mapResults(report: VitestReport, clauses: Pick<Clause, "id">[]): VerificationSummary {
+export function mapResults(report: TestReport, clauses: Pick<Clause, "id">[]): VerificationSummary {
   const byId = new Map<string, ClauseResult>(
     clauses.map((c) => [c.id, { id: c.id, status: "untested", tests: [], failures: [] }]),
   );
 
-  for (const file of report.testResults) {
-    const fileName = file.name.split("/").pop() ?? file.name;
-    if (file.assertionResults.length === 0 && file.status === "failed") {
-      for (const id of idsIn(fileName)) {
-        const r = byId.get(id);
-        if (!r) continue;
-        r.status = "error";
-        r.failures.push(summarizeFailure(file.message || "Test file failed to load"));
-      }
-      continue;
+  for (const f of report.loadErrors) {
+    for (const id of clauseIdsIn(f.file.split("/").pop() ?? f.file)) {
+      const r = byId.get(id);
+      if (!r) continue;
+      r.status = "error";
+      r.failures.push(summarizeFailure(f.message || "Test file failed to load"));
     }
-    for (const a of file.assertionResults) {
-      for (const id of idsIn(a.fullName)) {
-        const r = byId.get(id);
-        if (!r) continue;
-        r.tests.push({ name: a.fullName, status: a.status });
-        if (a.status === "failed") {
-          r.failures.push(...(a.failureMessages ?? []).map((m) => summarizeFailure(m)));
-        }
-      }
+  }
+  for (const t of report.tests) {
+    for (const id of clauseIdsIn(t.name)) {
+      const r = byId.get(id);
+      if (!r) continue;
+      r.tests.push({ name: t.name, status: t.status });
+      if (t.status === "failed") r.failures.push(...t.messages.map((m) => summarizeFailure(m)));
     }
   }
 

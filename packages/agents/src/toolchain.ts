@@ -1,20 +1,32 @@
-import { mapResults, type Clause, type VerificationSummary, type VitestReport } from "@specloop/core";
+import { fromVitestJson, mapResults, type Clause, type VerificationSummary, type VitestReport } from "@specloop/core";
 
-/**
- * Everything specloop assumes about a project's language and test runner, in one place.
- * The loop itself (separate src/ and tests/ folders, the red check, feedback) is the same for
- * every toolchain. The sandbox must already hold the toolchain's dependencies, because agent
- * commands run without network access.
- */
-export interface Toolchain {
+/** What the agents need to know about a language and test runner, whatever the run starts from. */
+export interface AgentToolchain {
   /** Short identifier, e.g. "typescript-vitest". */
   readonly name: string;
-  /** Project files written into every sandbox before an agent starts. */
-  readonly seed: Readonly<Record<string, string>>;
-  /** Path of a clause's hidden test file. It must be under tests/ and contain the clause ID. */
+  /** Path of a clause's hidden test file. It must contain the clause ID. */
   testFile(clauseId: string): string;
   /** Commands the builder may run through run_check, by name. */
   readonly builderChecks: Readonly<Record<string, string>>;
+  /**
+   * Matches a load error caused only by code that doesn't exist yet. In the red check that is
+   * expected; any other load error means the test file itself is broken.
+   */
+  readonly missingSource: RegExp;
+  /** The language- and runner-specific parts of the agents' system prompts. */
+  readonly prompts: ToolchainPrompts;
+}
+
+/**
+ * Everything specloop assumes about the language and test runner of a run that starts from an empty
+ * src/, in one place. A run on a project's existing code has a ProjectToolchain instead.
+ * The loop itself (separate src/ and tests/ folders, the red check, feedback) is the same for
+ * every toolchain. The sandbox must already hold the toolchain's dependencies, because agent
+ * commands run without network access. Test files go under tests/.
+ */
+export interface Toolchain extends AgentToolchain {
+  /** Project files written into every sandbox before an agent starts. */
+  readonly seed: Readonly<Record<string, string>>;
   readonly verify: {
     /** Runs every test under tests/ and writes a report to reportFile. */
     readonly command: string;
@@ -23,13 +35,6 @@ export interface Toolchain {
     /** Maps the report file's contents to a result per clause. */
     summarize(report: string, targets: Pick<Clause, "id">[]): VerificationSummary;
   };
-  /**
-   * Matches a load error caused only by src/ not existing yet. In the red check that is expected;
-   * any other load error means the test file itself is broken.
-   */
-  readonly missingSource: RegExp;
-  /** The language- and runner-specific parts of the agents' system prompts. */
-  readonly prompts: ToolchainPrompts;
 }
 
 export interface ToolchainPrompts {
@@ -77,7 +82,7 @@ export const typescriptVitest: Toolchain = {
   verify: {
     command: "npx vitest run tests --reporter=json --outputFile=.specloop/report.json",
     reportFile: ".specloop/report.json",
-    summarize: (report, targets) => mapResults(JSON.parse(report) as VitestReport, targets),
+    summarize: (report, targets) => mapResults(fromVitestJson(JSON.parse(report) as VitestReport), targets),
   },
   missingSource: /Cannot find module ['"][./]*src\/|Failed to load url [./]*src\/|Does the file exist\?/,
   prompts: {
@@ -92,7 +97,7 @@ export const typescriptVitest: Toolchain = {
   },
 };
 
-/** Every toolchain a project can choose, by name. */
+/** Every toolchain for runs that start from an empty src/, by name. */
 export const toolchains: Readonly<Record<string, Toolchain>> = {
   [typescriptVitest.name]: typescriptVitest,
 };

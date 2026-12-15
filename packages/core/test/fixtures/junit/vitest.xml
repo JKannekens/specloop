@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<testsuites name="vitest tests" tests="4" failures="2" errors="0" time="0.006507092">
+    <testsuite name="tests/US1-AS4.test.ts" timestamp="2026-12-15T07:50:57.958Z" hostname="host" tests="1" failures="1" errors="0" skipped="0" time="0">
+        <testcase classname="tests/US1-AS4.test.ts" name="tests/US1-AS4.test.ts" time="0">
+            <failure message="Cannot find module &apos;../src/not-there.js&apos; imported from &apos;/work/tests/US1-AS4.test.ts&apos;" type="Error">
+Error: Cannot find module &apos;../src/not-there.js&apos; imported from &apos;/work/tests/US1-AS4.test.ts&apos;
+ ❯ tests/US1-AS4.test.ts:1:30
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯
+Serialized Error: { code: &apos;ERR_MODULE_NOT_FOUND&apos; }
+Caused by: Error: Failed to load url ../src/not-there.js (resolved id: ../src/not-there.js) in /work/tests/US1-AS4.test.ts. Does the file exist?
+            </failure>
+        </testcase>
+    </testsuite>
+    <testsuite name="tests/shop.test.ts" timestamp="2026-12-15T07:50:57.963Z" hostname="host" tests="3" failures="1" errors="0" skipped="1" time="0.006507092">
+        <testcase classname="tests/shop.test.ts" name="shop &gt; US1-AS1: adds" time="0.00088472">
+        </testcase>
+        <testcase classname="tests/shop.test.ts" name="shop &gt; US1-AS2: quotes &lt;a&gt; &amp; &quot;b&quot;" time="0.004765341">
+            <failure message="expected &apos;a&apos; to be &apos;b&apos; // Object.is equality" type="AssertionError">
+AssertionError: expected &apos;a&apos; to be &apos;b&apos; // Object.is equality
+
+Expected: &quot;b&quot;
+Received: &quot;a&quot;
+
+ ❯ tests/shop.test.ts:4:55
+            </failure>
+        </testcase>
+        <testcase classname="tests/shop.test.ts" name="shop &gt; US1-AS3: later" time="0">
+            <skipped/>
+        </testcase>
+    </testsuite>
+</testsuites>

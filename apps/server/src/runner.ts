@@ -1,26 +1,31 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   apiLoop,
+  AUTO_TOOLCHAIN,
   ClaudeCodeLoop,
   claudeCodeStatus,
   ClaudeLLM,
   claudeCredentialSource,
+  detectToolchain,
   NO_CREDENTIALS_MESSAGE,
+  projectToolchains,
   runFeature,
   slugifyDemo,
   toolchains,
+  typescriptVitest,
   type AgentLoop,
   type LLM,
   type ProjectRun,
+  type ProjectToolchain,
   type RunEvent,
 } from "@specloop/agents";
 import { findConstitution, type Constitution } from "@specloop/core";
 import {
-  depsScratch,
   ApplyRefused,
+  commitFiles,
   commitToBranch,
   DockerExecutor,
   dockerInstaller,
@@ -30,7 +35,6 @@ import {
   LocalExecutor,
   makePatch,
   prepareDeps,
-  projectImage,
   snapshotCommit,
   type Executor,
   type Installer,
@@ -95,6 +99,8 @@ interface QueuedRun {
   meta: RunMeta;
   project: Project;
   feature: Feature;
+  /** From `projectToolchains` when the run builds on the project's code, else from `toolchains`. */
+  toolchain: string;
   /** Read when the run is created, so a later edit doesn't change a queued run. */
   constitution: Constitution | null;
   loop: AgentLoop;
@@ -157,6 +163,7 @@ export class RunManager {
         throw new RunRequestError(`Couldn't read the project's commit: ${(e as Error).message}`);
       }
     }
+    const toolchain = await this.toolchainFor(project, base.baseCommit);
     const loop = claudeCode ? this.claudeCodeLoop(project) : apiLoop(this.llmFor(mode, project, feature));
     const constitution = findConstitution(project.root);
     const meta = await this.store.create({
@@ -165,6 +172,7 @@ export class RunManager {
       feature: featureId,
       mode,
       model: loop.model,
+      toolchain,
       ...(mode === "claude" ? { backend: loop.backend } : {}),
       ...(claudeCode && this.paused() ? { waitingUntil: this.pausedUntil! } : {}),
       limits: { iterations: project.settings.maxIterations, tokens: project.settings.tokenBudget },
@@ -176,7 +184,7 @@ export class RunManager {
     const snapshot = structuredClone(meta); // the queued state, before the run mutates it
     const stop = new AbortController();
     this.stoppable.set(meta.id, stop);
-    this.queue.push({ meta, project, feature, constitution, loop, stop });
+    this.queue.push({ meta, project, feature, toolchain, constitution, loop, stop });
     void this.pump();
     return snapshot;
   }
@@ -287,6 +295,20 @@ export class RunManager {
     return i < 0 ? undefined : this.queue.splice(i, 1)[0];
   }
 
+  /**
+   * The name of the toolchain a run uses. With "auto" it's the one that fits the project's files at
+   * the base commit. When none does, the request is refused, before a run exists.
+   */
+  private async toolchainFor(project: Project, baseCommit: string | undefined): Promise<string> {
+    const { toolchain, exclude } = project.settings;
+    // From an empty src/. That includes the built-in demo in a project whose toolchain is for its own code.
+    if (!baseCommit) return Object.hasOwn(toolchains, toolchain) ? toolchain : typescriptVitest.name;
+    if (toolchain !== AUTO_TOOLCHAIN) return toolchain;
+    const found = detectToolchain(await commitFiles(project.root, baseCommit, exclude));
+    if (found.problem !== undefined) throw new RunRequestError(found.problem);
+    return found.toolchain.name;
+  }
+
   private llmFor(mode: RunMode, project: Project, feature: Feature): LLM {
     if (this.config.makeLLM) return this.config.makeLLM(mode, project, feature);
     if (mode === "demo") return slugifyDemo(this.config.demoDelayMs);
@@ -313,7 +335,7 @@ export class RunManager {
     return this.active;
   }
 
-  private async execute({ meta, project, feature, constitution, loop, stop }: QueuedRun): Promise<void> {
+  private async execute({ meta, project, feature, toolchain, constitution, loop, stop }: QueuedRun): Promise<void> {
     const { id } = meta;
     const { settings } = project;
     if (stop.signal.aborted) {
@@ -325,7 +347,7 @@ export class RunManager {
     await this.store.update(id, { state: "running", startedAt: Date.now(), waitingUntil: undefined });
     let prepared: Prepared | undefined;
     try {
-      if (meta.code === "project") prepared = await this.prepareProject(meta, project, feature);
+      if (meta.code === "project") prepared = await this.prepareProject(meta, project, feature, projectToolchains[toolchain]!);
       const result = await runFeature({
         loop,
         executor: prepared?.executor ?? this.executorFor(meta.mode),
@@ -333,10 +355,10 @@ export class RunManager {
         plan: feature.plan,
         ...(feature.tasks ? { tasks: feature.tasks } : {}),
         ...(constitution ? { constitution: constitution.text } : {}),
-        toolchain: toolchains[settings.toolchain]!, // checked when the projects were loaded
         maxIterations: settings.maxIterations,
         maxTokens: settings.tokenBudget,
-        ...(prepared ? { project: prepared.run } : {}),
+        // Both names were checked when the projects were loaded, or when the run was created.
+        ...(prepared ? { project: prepared.run } : { toolchain: toolchains[toolchain]! }),
         ...(feature.docs.length ? { docs: feature.docs } : {}),
         onEvent: (e: RunEvent) => void this.store.append(id, e),
         onFiles: (s) => this.store.saveFiles(id, s),
@@ -385,7 +407,7 @@ export class RunManager {
    * A run on existing code: the project's files at the run's commit, its dependencies (installed
    * once per lockfile, with network access, before any agent starts), and the sandbox to run in.
    */
-  private async prepareProject(meta: RunMeta, project: Project, feature: Feature): Promise<Prepared> {
+  private async prepareProject(meta: RunMeta, project: Project, feature: Feature, toolchain: ProjectToolchain): Promise<Prepared> {
     const s = project.settings;
     const emit = (e: Record<string, unknown>) => this.store.append(meta.id, { at: Date.now(), ...e } as RunEvent);
     const seconds = (since: number) => Math.round((Date.now() - since) / 1000);
@@ -397,9 +419,10 @@ export class RunManager {
 
       t = Date.now();
       const docker = this.config.sandbox === "docker";
-      const image = projectImage(s.node === "auto" ? await nodeVersion(baseDir, baseFiles) : s.node);
+      const image = await toolchain.image({ dir: baseDir, files: baseFiles }, { node: s.node });
       const install = this.config.makeInstaller?.(image) ?? (docker ? dockerInstaller(image) : localInstaller());
       const deps = await prepareDeps({
+        recipe: toolchain.deps,
         snapshotDir: baseDir,
         files: baseFiles,
         cacheDir: this.config.depsCacheDir ?? join(tmpdir(), "specloop-deps"),
@@ -408,8 +431,12 @@ export class RunManager {
       });
       await emit({ type: "prepare", step: "dependencies", cached: deps.cached, seconds: seconds(t) });
 
-      const executor = docker ? new DockerExecutor({ image, linkDeps: false, readOnly: deps.paths, writable: depsScratch(deps) }) : new LocalExecutor(this.config.localDepsDir);
+      const { env } = toolchain;
+      const executor = docker
+        ? new DockerExecutor({ image, linkDeps: false, readOnly: deps.paths, writable: deps.scratch, env })
+        : new LocalExecutor(this.config.localDepsDir, env);
       const run: ProjectRun = {
+        toolchain,
         baseDir,
         baseFiles,
         deps,
@@ -431,11 +458,4 @@ export class RunManager {
 interface Prepared {
   run: ProjectRun;
   executor: Executor;
-}
-
-/** The Node major version from the project's .nvmrc, else 22. */
-async function nodeVersion(baseDir: string, files: readonly string[]): Promise<number> {
-  if (!files.includes(".nvmrc")) return 22;
-  const m = /^\s*v?(\d+)/.exec(await readFile(join(baseDir, ".nvmrc"), "utf8"));
-  return m ? Number(m[1]) : 22;
 }

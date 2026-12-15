@@ -586,7 +586,9 @@ A caller keeps a number within a range.
     const start = await app.inject({ method: "POST", url: "/runs", payload: { project: "shop", feature: "003-clamp", mode: "claude" } });
     expect(start.statusCode).toBe(202);
     const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: shop, encoding: "utf8" }).trim();
-    expect(start.json()).toMatchObject({ code: "project", baseCommit: head, dirty: false });
+    // The toolchain isn't set, so it's the one that fits the files at that commit.
+    expect((await app.inject("/projects/shop")).json()).toMatchObject({ settings: { toolchain: "auto" }, sources: { toolchain: "default" } });
+    expect(start.json()).toMatchObject({ code: "project", baseCommit: head, dirty: false, toolchain: "typescript-vitest" });
     await runs.idle();
 
     const meta = (await app.inject(`/runs/${start.json().id}`)).json();
@@ -617,6 +619,19 @@ A caller keeps a number within a range.
     // The uncommitted edit isn't in the run: the patch is against the commit.
     expect((await app.inject(`/runs/${again.json().id}/patch`)).body).not.toContain("edited");
   }, 120_000);
+
+  it("refuses a run when no toolchain fits the project's files at the commit", async () => {
+    const { shop } = await setupShop();
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: shop, encoding: "utf8" });
+    git("rm", "-q", "package.json", "package-lock.json");
+    git("commit", "-q", "-m", "not a Node project any more");
+    // Only the commit counts: an untracked package.json doesn't make it one.
+    await writeFile(join(shop, "package.json"), "{}");
+    const res = await app.inject({ method: "POST", url: "/runs", payload: { project: "shop", feature: "003-clamp", mode: "claude" } });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error).toMatch(/^No toolchain fits the project's files\. specloop knows typescript-vitest/);
+    expect((await app.inject("/runs?project=shop")).json()).toEqual([]);
+  });
 
   it("applies a passed run to a new branch, once, without touching the checkout", async () => {
     const { shop } = await setupShop();

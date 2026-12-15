@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="jest tests" tests="3" failures="1" errors="0" time="0.484">
+  <testsuite name="shop" errors="0" failures="1" skipped="1" timestamp="2026-12-15T07:50:56" time="0.199" tests="3">
+    <testcase classname="shop US1-AS1: adds" name="shop US1-AS1: adds" time="0.003" file="tests/shop.test.js">
+    </testcase>
+    <testcase classname="shop US1-AS2: quotes &lt;a&gt; &amp; &quot;b&quot;" name="shop US1-AS2: quotes &lt;a&gt; &amp; &quot;b&quot;" time="0.002" file="tests/shop.test.js">
+      <failure>Error: expect(received).toBe(expected) // Object.is equality
+
+Expected: &quot;b&quot;
+Received: &quot;a&quot;
+    at Object.toBe (/work/tests/shop.test.js:3:55)</failure>
+    </testcase>
+    <testcase classname="shop US1-AS3: later" name="shop US1-AS3: later" time="0" file="tests/shop.test.js">
+      <skipped/>
+    </testcase>
+  </testsuite>
+</testsuites>

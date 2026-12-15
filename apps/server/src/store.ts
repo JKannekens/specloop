@@ -27,6 +27,11 @@ export interface RunMeta {
   feature: string;
   mode: RunMode;
   model?: string;
+  /**
+   * The language and test runner, by name: the project's setting, or the one that fit its files at
+   * `baseCommit` when the setting is "auto". Missing on runs from before it was recorded (typescript-vitest).
+   */
+  toolchain?: string;
   /** Which agent loop ran the agents. Missing on demo runs and on runs from before the choice existed (API). */
   backend?: Backend;
   state: RunState;
