@@ -20,7 +20,7 @@ code an agent writes actually satisfies that spec, clause by clause.
 - [x] **Claude Code backend, phase 2**: the queue pauses until the plan's limit resets, and the evals can run on Claude Code (`--backend claude-code`; [first run](evals/RESULTS.md#claude-code-backend)) ([design](docs/design/claude-code-backend.md#phase-2))
 - [x] **Projects, phase 3a**: build on a project's existing code (`"code": "project"`). The builder starts from the repo at a commit, with the project's own dependencies; verify also runs the project's test suite to catch regressions, and a run produces a patch ([design](docs/design/existing-code.md), [setup](apps/server/README.md#building-on-existing-code))
 - [x] **Projects, phase 3b**: apply a passed run to a new branch of the project, with its acceptance tests, without touching your checkout ([design](docs/design/existing-code.md#applying-a-run-phase-3b))
-- [x] **Any language, phase A**: everything specific to TypeScript and vitest in project mode sits behind one interface, and a run picks its toolchain from the project's files. TypeScript is still the only one; Python and custom toolchains are next ([design](docs/design/stacks.md))
+- [x] **Any language, phase A**: everything specific to TypeScript and vitest in project mode sits behind one interface, and a run picks its toolchain from the project's files. TypeScript is still the only one. Next, Claude works out the toolchain of any other project, and specloop proves it by running the project's tests ([design](docs/design/stacks.md))
 
 ## Try it
 

@@ -3,7 +3,11 @@
 Status: phase A is built, the rest is a proposal. Builds on
 [build on existing code](existing-code.md) (projects phase 3), which is built. Sections that phase A
 built describe the code as it is; [what phase A settled](#what-phase-a-settled) lists where it
-differs from the proposal.
+differs from the first proposal.
+
+Changed after phase A: the first version had a hand-written toolchain per language, starting with
+Python, and a settings object you'd fill in for anything else. Now Claude works the toolchain out
+from the repo, and specloop proves it before using it.
 
 ## Why
 
@@ -46,27 +50,26 @@ It requires the hyphen, and `\b` sees no word boundary between `_` and `U`.
 
 ## Summary
 
-- **The repo decides its toolchain.** In project mode, `toolchain` defaults to `auto`. specloop
-  reads the files at the run's base commit (`pyproject.toml`, `go.mod`, `package.json` and their
-  lockfiles) and picks the matching toolchain. The run records which one it used.
-- **Built-in toolchains for common stacks.** `typescript-vitest` (today's project mode, moved
-  behind the new interface with no change in behaviour), then `python-pytest`. Go, jest and others
-  follow the same shape later.
-- **A custom toolchain for anything else**, defined in `projects.json`. You give an image, an
-  install command, a test command that writes a JUnit XML report, and which files are tests and
-  config. This is the "use anything" option. It needs no change to specloop for each new stack.
+- **You don't define a project's language.** For a project specloop has no built-in for, Claude
+  reads the repo and works out the toolchain: the image, how to install, how to run the tests, and
+  which files the builder can't touch. You don't write it, and specloop needs no change per language.
+- **specloop proves it before using it.** It installs the project, runs the existing suite, and runs
+  four small sample tests whose results it knows in advance. A toolchain that can't tell a passing
+  test from a failing one is never used.
+- **You approve one thing: the install.** It's the only step with network access, so the image and
+  the install command run only after you've seen them. Everything else runs without a network.
+- **Once per project.** The toolchain is saved and reused, with no model call on later runs.
+- **TypeScript with vitest stays built in.** It needs no search and no approval, and its runs don't
+  change.
 - **One common report format: JUnit XML.** pytest, Maven, Gradle, cargo-nextest, RSpec (with a
-  formatter), Jest and Go (through gotestsum) can all write it. vitest keeps its JSON reporter, so
-  TypeScript runs don't change.
+  formatter) and Go (through gotestsum) can all write it. vitest and Jest use their JSON reports.
 - **Clause IDs match however a language spells them.** `US1-AS2`, `US1_AS2` and `us1_as2` all mean
   the same clause.
-- **Agents still never have network access.** Dependencies are installed before any agent starts,
-  as in phase 3. Only the install step changes from toolchain to toolchain.
-- **New projects get a setup step.** specloop creates the starter files for the stack the plan
-  names, such as a manifest, a lockfile and a test config. It commits them to a new branch with no
-  model call. After you merge it, features run on it like on any existing project.
+- **Agents still never have network access.**
+- **New projects work the same way.** Claude also proposes the starter files for the stack your plan
+  names. After your approval they're tried the same way, then committed to a new branch.
 - **Empty mode stays TypeScript only.** It exists for the eval set's self-contained cases, and the
-  published results describe it. A new project goes through setup and project mode instead.
+  published results describe it.
 
 ## Design
 
@@ -160,8 +163,7 @@ export interface ProtectedGroup {
 - The install is a `DepsRecipe` in the sandbox package, next to the code that runs it: the command
   for a set of files, which files decide what gets installed, the folder the install leaves
   (`node_modules`, `.venv`) and the folders inside it that tools write to.
-- Phase B lets `report` be a glob (Maven writes one file per class), and phase C adds an optional
-  `starter`.
+- Phase B lets `report` be a glob (Maven writes one file per class).
 - The `Toolchain` interface for empty mode stays as it is.
 
 ### Test results in one shape
@@ -204,194 +206,235 @@ matches, which `\b` would miss. The short forms (`FR`, `NFR`, `SC`, `EC`) need t
 `EC-2` and `EC_2` are clauses, but `EC2` is more likely the AWS service. The prompts still tell the
 test agent to start each test name with the clause ID, written in the form the language allows.
 
-### Python with pytest
+### Which toolchain a run uses
 
-The second built-in, and the one that checks the interface works for more than TypeScript.
+With `toolchain: "auto"`, the default in project mode:
 
-- **Detect:** a `pyproject.toml`, or a `requirements*.txt`, at the project's root.
-- **Image:** `python:<version>-slim-bookworm`. The version comes from the project's `python`
-  setting, else `.python-version`, else 3.12.
-- **Install**, from the lockfile, into `.venv` in the workspace:
-  - `uv.lock`: `uv sync --frozen`
-  - `poetry.lock`: `poetry install`, with the virtualenv in the project
-  - `requirements.txt` (and `requirements-dev.txt` if there is one): a venv, then `pip install -r`
-
-  uv and Poetry are installed in the install container only. Agent commands run
-  `.venv/bin/python`. A `pyproject.toml` with dependencies but no lockfile blocks the run, as a
-  `package.json` without a lockfile does today. When the lock tool installs the project itself in
-  editable mode, as uv does by default, `import yourpackage` works as it does on your machine. The
-  install container mounts the project at `/work`, as the agents' containers do, so the venv's
-  paths are valid in both.
-- **Environment:** `PYTHONDONTWRITEBYTECODE=1`, because `.venv` is read-only.
-- **Existing tests:** pytest's default names, `test_*.py` and `*_test.py`, plus every
-  `conftest.py`.
-- **Acceptance tests:** `<acceptanceDir>/<feature-id>/test_<feature>_<clause>.py`, for example
-  `tests/acceptance/003-export-csv/test_003_export_csv_US1_AS2.py`. The feature ID is in the file
-  name because pytest's default import mode can't load two test files with the same name from
-  different folders. Every feature has a `US1-AS1`.
-- **Verify:** two pytest runs, each with `--junitxml` and `-p no:cacheprovider`. The first runs
-  with no paths, so the suite runs exactly as the project configures it (`testpaths`, markers,
-  plugins). The second runs the feature's acceptance folder. Running everything at once would mean
-  reading `testpaths` from four possible config files to add the folder to it. Exit code 5 (no
-  tests collected) counts as an empty suite, not an error, because a new project has no tests yet.
-- **Missing code:** `ModuleNotFoundError: No module named` and `ImportError: cannot import name`.
-  As with TypeScript, a test that imports an existing module by a wrong name also gets here.
-- **Default checks:** `test` is `pytest -q`. `typecheck` is mypy or pyright, `lint` is ruff, each
-  only when the tool is installed in `.venv` and configured by the project.
-- **Protected:** `pyproject.toml`, `uv.lock`, `poetry.lock`, `requirements*.txt`, `setup.py`,
-  `setup.cfg`, `pytest.ini`, `tox.ini`, `mypy.ini`, `.python-version`, and any `conftest.py`,
-  `sitecustomize.py` or `.pth` file, new or existing. A `conftest.py` can change how every test
-  near it runs, so the builder can't add one either. Code the builder writes still runs inside the
-  test process, so it could still tamper with pytest from there, as it could with vitest today.
-  These rules stop the plain ways of making a run pass. They don't stop every way.
-
-### A custom toolchain
-
-For a stack specloop has no built-in for, the project defines one in `projects.json`. For
-example, a PHP project, whose test runner (PHPUnit) writes JUnit XML itself:
-
-```json
-{
-  "id": "invoices",
-  "root": "/home/me/repos/invoices",
-  "settings": {
-    "code": "project",
-    "toolchain": {
-      "image": "composer:2",
-      "install": "composer install --no-interaction --no-progress",
-      "envFolders": ["vendor"],
-      "testFiles": ["tests/**/*Test.php"],
-      "acceptanceFile": "tests/Acceptance/{feature}/{clause}Test.php",
-      "suite": { "run": "vendor/bin/phpunit --log-junit .specloop/suite.xml", "report": ".specloop/suite.xml" },
-      "acceptance": { "run": "vendor/bin/phpunit --log-junit .specloop/acceptance.xml tests/Acceptance/{feature}", "report": ".specloop/acceptance.xml" },
-      "protect": ["composer.json", "composer.lock", "phpunit.xml", "phpunit.xml.dist"],
-      "checks": { "test": "vendor/bin/phpunit" },
-      "prompts": { "language": "PHP 8 with PSR-4 autoloading.", "testFramework": "PHPUnit (PHPUnit\\Framework\\TestCase)." }
-    }
-  }
-}
-```
-
-- **Placeholders:** `{feature}` and `{clause}` are the feature and clause IDs in a form that's a
-  valid identifier in most languages, because namespaces and packages often follow folders. Other
-  characters become `_`, and an ID that starts with a digit gets an `f` in front: `003-export-csv`
-  is `f003_export_csv`, and `US1-AS2` is `US1_AS2`.
-- **Required fields:** `image`, `suite`, `acceptance`, `testFiles` and `acceptanceFile`. `env` and
-  `missingSource` are optional. Without `missingSource`, every load error in the red check counts
-  as missing code. The run says so, because a broken test file then only shows up as a clause
-  that never passes. PHP doesn't need it: a missing class is an error when the test runs, so it
-  already counts as a failing test.
-- **`envFolders` are mounted read-only**, so the stack's tools must not write to them while tests
-  run. A tool that does needs the writable part listed as `scratch`, as Vite's folders are today.
-- **Who it's for.** You write these commands, they run in the same sandbox with the same limits,
-  and the install runs with network access, like any install. The API still never accepts
-  settings or paths: a custom toolchain lives in the projects file, which only you edit.
-- **No starter.** A custom toolchain can't set up a new project. You create the repo yourself,
-  then run features on it.
-
-### Detecting the toolchain
-
-`toolchain: "auto"` is the default in project mode. On each run, specloop checks the files at the
-base commit:
-
-1. Every built-in toolchain whose `detect` matches. `typescript-vitest` looks for a `package.json`
-   at the project's root.
-2. **One match:** use it.
-3. **Several matches**, such as a Python service with a `package.json` for its tooling: the
-   feature's plan decides. Spec Kit's plan has a Technical Context section with the language and
-   the testing framework ("Language/Version: Python 3.12", "Testing: pytest"). If the plan doesn't
-   settle it, the run is refused and asks you to set `toolchain`.
-4. **No match:** if the project has no files besides its specs, it's a new project, and the run is
-   refused with a pointer to setup. Otherwise the run is refused and asks you to set `toolchain`
-   or define a custom one.
+1. **The project's saved toolchain**, if it has one.
+2. **`typescript-vitest`**, if the project uses vitest: a `package.json`, at the root or in the
+   acceptance tests' package, that lists it. Phase A looks only for a `package.json` at the root, so
+   it also picks up Jest projects and then fails on their suite.
+3. **Otherwise the run is refused**, and the dashboard offers **Find the toolchain**. Finding costs
+   model usage, so a run never starts it by itself.
 
 A refused run is never created: `POST /runs` answers `400` with the reason, as it does for other
-problems with the request. Phase A does steps 1, 2 and the plain refusals. Reading the plan comes
-with phase B, when there is a second toolchain to choose, and the pointer to setup with phase C.
-
-The plan is also checked when there's one match. A plan that says Python for a repo detected as
-TypeScript gets a validator warning. The repo's files win, because they're what will actually run.
-The run records the toolchain it used (`RunMeta.toolchain`), and the dashboard shows it.
+problems with the request. The run records the toolchain it used (`RunMeta.toolchain`), and the
+dashboard shows it.
 
 A repo with two stacks, such as a TypeScript frontend and a Python backend, is registered as two
 projects, one per folder. Phase 3b already applies a run to a project that's a folder inside a
 repository.
 
-### New projects: setup
+### What a toolchain says
 
-A new project is a git repository with Spec Kit's files and nothing that builds or tests yet.
-Setup turns it into a project that feature runs work on:
+A found toolchain is data, not code. This is what Claude might propose for a Python project with uv
+and pytest (written by hand for this design, not tried yet):
 
-1. **You ask for it:** `POST /projects/:project/setup`, or **Set up the project** in the
-   dashboard. The dashboard offers it when a run would be refused because no toolchain matches.
-2. **The stack:** the project's `toolchain` setting if it names a built-in, else the plan's
-   Technical Context of the feature you start from. If neither names a stack specloop has a
-   starter for, setup says so and stops.
-3. **Starter files**, from the toolchain's `starter`:
-   - `typescript-vitest`: `package.json` (ES modules, with `vitest`, `typescript` and `@types/node`
-     as dev dependencies), `tsconfig.json`, `vitest.config.ts`, `.gitignore`
-   - `python-pytest`: `pyproject.toml` (with `pytest` in a dev dependency group), `.python-version`,
-     an empty package under `src/`, `.gitignore`
-4. **The lockfile:** the starter's lock command (`npm install`, `uv lock`) runs in an install
-   container with network access, as installs do today. No agent is involved, and the packages
-   are the starter's fixed list, not something a model chose.
-5. **A commit on a new branch**, `specloop/setup`, through the same git plumbing as applying a
-   run. Its parent is `HEAD`. If the repository has no commits yet, it's the first commit. Your
-   working tree isn't touched.
+```json
+{
+  "name": "python-pytest",
+  "image": "python:3.12-slim-bookworm",
+  "install": {
+    "command": "pip install --user uv && python -m uv sync --frozen",
+    "inputs": ["pyproject.toml", "uv.lock"],
+    "folders": [".venv"]
+  },
+  "env": { "PYTHONDONTWRITEBYTECODE": "1" },
+  "suite": {
+    "run": ".venv/bin/python -m pytest -p no:cacheprovider -o junit_family=xunit1 --junitxml=.specloop/suite.xml",
+    "report": ".specloop/suite.xml"
+  },
+  "acceptance": {
+    "run": ".venv/bin/python -m pytest -p no:cacheprovider -o junit_family=xunit1 --junitxml=.specloop/acceptance.xml {dir}",
+    "report": ".specloop/acceptance.xml"
+  },
+  "format": "junit-xml",
+  "acceptanceFile": "test_{feature}_{clause}.py",
+  "testFiles": ["**/test_*.py", "**/*_test.py", "**/conftest.py"],
+  "protect": ["pytest.ini", "tox.ini", "setup.cfg", "**/conftest.py"],
+  "loadError": "collection failure",
+  "missingCode": "ModuleNotFoundError: No module named|ImportError: cannot import name",
+  "checks": { "test": ".venv/bin/python -m pytest -q -p no:cacheprovider" },
+  "prompts": {
+    "language": "Python 3.12 with type hints. The package is in src/shop.",
+    "testFramework": "pytest, with plain assert."
+  },
+  "samples": { "passes": "…", "fails": "…", "missingCode": "…", "broken": "…" }
+}
+```
 
-After you merge the branch, the project has a base commit that installs and runs its (empty)
-suite, and every feature runs in project mode. Setup makes no model calls, so it costs nothing
-but the install.
+- **Placeholders.** `{dir}` is the feature's acceptance folder, and `acceptanceFile` is a path in it.
+  `{feature}` and `{clause}` are the IDs as valid identifiers, because file names often become
+  module or class names. Other characters become `_`, and an ID that starts with a digit gets an `f`
+  in front: `003-export-csv` is `f003_export_csv`, and `US1-AS2` is `US1_AS2`.
+- **Two test commands.** The suite runs exactly as the project configures it. The acceptance tests
+  run separately, so nothing has to edit the project's test config to add their folder.
+- **`format`** is `junit-xml` or `jest-json` (vitest's JSON report has the same shape). `report` may
+  be a glob, for runners that write one file per class.
+- **`inputs`** are the files that decide what gets installed. They're part of the dependency cache
+  key, with the install command and the image. The agent must say which of them pins the versions: a
+  lockfile, or a manifest with exact versions. If nothing does, it can't propose an install, as a
+  `package.json` without a lockfile blocks a run today. specloop can't check that for every
+  language, so the approval screen names the file.
+- **`folders`** are what the install leaves. They're cached and mounted read-only. `scratch` (not
+  needed here) lists folders inside them that tools must write to.
+- **Always protected**, whatever the proposal says: `inputs`, `testFiles` that exist at the commit,
+  and a fixed list of well-known manifest and test config names, such as `pom.xml`, `go.mod` and
+  `conftest.py`.
 
-**Why not let an agent set the project up?** Setup is the one step that needs network access, to
-create the lockfile. If a model chose what to install there, a model's choice would run with
-network access, which is the thing the sandbox exists to prevent. The starters are small and
-fixed, so a template does the job.
+`packages/agents` turns this object into a `ProjectToolchain`, so the run loop sees no difference
+between a found toolchain and the built-in one.
+
+### Finding a toolchain
+
+You start it with **Find the toolchain** on the project page, or `POST
+/projects/:project/toolchain/find`.
+
+**1. Read.** An agent gets the project's files at `HEAD`, with the same exclusions as a run, and can
+only list, read and search them. It looks where a new developer would: the README, the CI
+config, the manifests and the existing tests. It has no shell and no network. It ends by calling
+`propose_toolchain`, or `cannot_propose` with the reason, such as "no test runner in this project".
+It runs on the project's `backend` and `model`.
+
+**2. Approve.** You see the image, the install command, and the files it's based on, such as the CI
+step that installs the project the same way. Below that are the test commands and the protected
+files. Nothing from the proposal has run yet. You approve the image and the install command exactly
+as shown. If either one changes later, specloop asks again.
+
+**3. Try.** specloop checks the proposal, with no model involved:
+
+| Check | Passes when |
+|---|---|
+| Install | it succeeds in the install container and leaves the folders it names |
+| Suite | it writes a report, and at least one test passes, or the project has no tests |
+| Test files | every file the suite's report names matches `testFiles` |
+| Sample that passes (it imports the project's code) | it comes back as passed, under its clause ID |
+| Sample that fails | it comes back as failed, and what the builder would be told doesn't quote the test |
+| Sample that uses a module that doesn't exist | it fails, and a load error matches `missingCode` |
+| Sample with a syntax error | it comes back as an error that does **not** match `missingCode` |
+
+The samples are short tests Claude writes in the project's framework, as part of the proposal. They
+use a made-up feature and real clause IDs, and run through the real acceptance command. They catch
+the mistakes that would make a run's result worthless: a command that hides failures, a report
+that's never written, a naming form that loses the clause ID. The failing sample has a marker in a
+comment on the line that fails. If the marker shows up in the builder's feedback, the check fails.
+
+**4. Fix.** When a check fails, the same agent gets the output and proposes again, up to three
+times. A change to the test commands, patterns or samples is tried right away, because those run
+without a network. A change to the image or the install command goes back to step 2. After three
+failed rounds you get the last output and can finish the toolchain by hand.
+
+**5. Save.** The toolchain is saved in `.specloop/toolchains/<project>.json`, next to the projects
+file and outside your project. It records the commit, the image's digest and the results ("214
+tests pass, 3 fail without a network"). Runs use that digest, so a tag that moves doesn't change a
+project's sandbox.
+
+**When it stops fitting.** Every run already installs the project and runs its suite before any
+agent starts, and is `blocked` when that doesn't work. With a saved toolchain, the blocked run
+offers to find it again. A saved toolchain never changes by itself.
+
+**Writing it yourself.** The same object works as `toolchain` in `projects.json`. It goes before a
+saved one and needs no model. `samples` is optional there. With samples, **Try** runs the same checks.
+
+### Why the install needs your approval
+
+Until now, nothing a model chose ran with network access. Claude working out the install changes
+that, because an install has to download packages. The risk is a bad command, through a mistake or
+because a file in the repo talked the agent into it. What limits it:
+
+- **You see the exact command and image first**, and any change comes back to you. An image that
+  isn't one of Docker's official ones is marked.
+- **The install container holds only the project's files at the commit**, without `.env*`, keys and
+  `.npmrc`, and none of your environment variables or credentials.
+- **It's one step, before any run.** The agents that write tests and code still have no network, and
+  can't change the toolchain. Neither can the builder's patch: the file isn't in your project.
+- **Docker only.** In the local sandbox, installs run directly on your machine. specloop won't run a
+  command a model wrote there, so finding a toolchain needs `SPECLOOP_SANDBOX=docker`. A toolchain
+  you wrote yourself works in both.
+
+What the checks can't prove is that the protected list is complete. If Claude misses a test config
+file that isn't on the fixed list, the builder could loosen it. The list is on the approval screen
+for that reason, and the project's `protect` setting adds to it.
+
+### What the builder is told
+
+The builder must never see the acceptance tests, but other runners quote them more than vitest does.
+pytest prints the failing lines, and compilers print the line that doesn't compile. Two rules,
+for every toolchain:
+
+- **Acceptance test lines are removed.** Before a message goes to the builder, specloop drops every
+  line that contains a line from an acceptance test file (trimmed, 8 characters or more). specloop
+  has those files, so this doesn't depend on the runner.
+- **The test agent sees the full output** of a test that doesn't load, because it wrote that test and
+  has to repair it.
+
+Part of a line can still get through, such as pytest's `where 5 = clamp(5, 0, 3)`. That tells the
+builder which call failed. It doesn't show the rest of the test, and it's close to what vitest's
+`expected 5 to be 3` gives away today.
+
+### New projects
+
+A new project is a git repository with Spec Kit's files and nothing that builds or tests yet. It
+gets a toolchain the same way, with starter files added:
+
+1. **You pick a feature to start from.** Its plan names the stack. Spec Kit's plan has a Technical
+   Context section for that ("Language/Version: Python 3.12", "Testing: pytest"). If it doesn't name
+   one, specloop says so and stops.
+2. **Claude proposes** a toolchain, the starter files (a manifest, a test config, an empty package,
+   `.gitignore`) and the command that creates the lockfile.
+3. **You approve** the image, the packages in the manifest, and the lock and install commands.
+4. **specloop tries it** as above. The suite is empty, so the samples do the proving.
+5. **A commit on a new branch**, `specloop/setup`, through the same git plumbing as applying a run.
+   It holds the starter files and the lockfile, not the samples. If the repository has no commits
+   yet, it's the first one. Your working tree isn't touched.
+
+After you merge the branch, every feature runs in project mode.
+
+An earlier version of this design used fixed templates here, so that no model choice ran with
+network access. That meant one template per language, which is the limit this design removes. The
+approval step does the same job.
 
 ### Dependencies a feature needs
 
-A new project's features will need packages, such as a web framework or a validation library.
-Phase 3 leaves "adding dependencies" for later: the builder can't edit manifests, so today you add
-the package yourself, commit, then run. With setup, that's the first thing a new project runs
-into, so it gets a phase here:
+A new project's features will need packages, such as a web framework or a validation library. The
+builder can't edit manifests, so today you add the package yourself, commit, then run:
 
 - The plan lists new packages in a **New dependencies** list, one per line, with a version range.
   For example: `- zod ^3.23`, `- fastapi >=0.115`.
-- Before any agent starts, the install container adds them with the toolchain's add command
-  (`npm install zod@^3.23`, `uv add 'fastapi>=0.115'`), with network access.
-- The changed manifest and lockfile become part of the run's diff, so you see and review them
-  with the code. The builder still can't change either.
+- Before any agent starts, the install container adds them with the toolchain's `add` command
+  (`npm install {packages}`, `python -m uv add {packages}`). You approved that command with the rest
+  of the toolchain. Package names are checked against a strict pattern and quoted, so a plan can't
+  add shell commands.
+- The changed manifest and lockfile become part of the run's diff, so you review them with the code.
+  The builder still can't change either.
 
-The packages come from the plan, which you wrote or reviewed, not from a model during the run. A
-plan that names packages nobody added is a validator warning ("Primary Dependencies names zod,
-which isn't installed") until this phase is built.
+The packages come from the plan, which you wrote or reviewed, not from a model during the run.
 
 ### What doesn't change
 
-- **Isolation.** The builder never sees the acceptance tests, and no agent command has network
-  access. Only installs and setup do, and no agent is involved in either.
+- **Isolation.** The builder never sees the acceptance tests, and no agent has network access.
 - **The loop.** Red check, verify, regressions, feedback, patch and apply work the same for every
   toolchain.
 - **Both backends.** The `api` and `claude-code` backends get the same tools and the toolchain's
-  prompts. The tools are the same `fileTools`, so nothing in the Claude Code backend changes.
+  prompts. The finding agent uses the same read tools, so it works on both.
 - **Empty mode and the eval results.** Empty mode stays TypeScript, and TypeScript runs in project
-  mode produce the same prompts and results as before.
+  mode give the same prompts and results as before.
 
-### Go, later
+### What it won't handle
 
-Go is the hard case for the interface, so it's sketched here to check the interface fits, not to
-build yet:
-
-- **Compile errors fail a whole package.** One broken acceptance test would turn every clause in
-  the feature into an error. So each clause gets its own package:
-  `tests/acceptance/<feature>/us1_as2/acceptance_test.go`.
-- **Missing code** is `undefined: pkg.Name` (a name qualified by a package), and
-  `no required module provides package`. An unqualified `undefined: x` is a broken test.
-- **Offline:** the module cache is installed into the workspace and mounted read-only, with
-  `GOFLAGS=-mod=readonly` and `GOPROXY=off`. The build cache goes in `/tmp`, which needs a larger
-  tmpfs than today's 256 MB.
-- **Results:** `go test -json`. It's a stream of events, not JUnit XML, so it gets its own parser
-  in core rather than needing gotestsum in the image.
+- **Tests that need a service**, such as a database or a browser. The sandbox has no network, so
+  those tests fail at the base commit and aren't checked later, as today. If no test passes, the
+  try fails and says why.
+- **System packages.** Commands don't run as root, so `apt-get` doesn't work. The image must already
+  have what the project needs.
+- **Private package indexes.** The install gets no credentials
+  ([open question 3](#open-questions)).
+- **Other operating systems.** Projects that only build on Windows or macOS, such as iOS apps, can't
+  run in a Linux container.
+- **Compiled languages, partly.** One acceptance test that doesn't compile can take the others in its
+  package down with it, so every clause shows as an error. Where the language allows it,
+  `acceptanceFile` gives each clause its own package: `{clause}/acceptance_test.go` for Go. Go also
+  needs a larger `/tmp` than today's 256 MB for its build cache.
 
 ## Settings
 
@@ -399,12 +442,12 @@ Changes to project settings in project mode. Empty mode keeps `toolchain: "types
 
 | Setting | Sets | Default |
 |---|---|---|
-| `toolchain` | `auto`, a built-in name (`typescript-vitest`, `python-pytest`), or a custom toolchain object | `auto` in project mode |
-| `python` | Python version for the sandbox, or `auto` (`.python-version`, else 3.12) | `auto` |
-| `node` | Unchanged: Node major version, or `auto` | `auto` |
+| `toolchain` | `auto`, `typescript-vitest`, or a toolchain object you wrote | `auto` in project mode |
+| `node` | Unchanged, for `typescript-vitest` only: Node major version, or `auto` | `auto` |
 
 `checks`, `exclude`, `protect`, `acceptanceDir` and `suiteTimeoutSec` keep their meaning for every
-toolchain. A project's `protect` adds to its toolchain's list.
+toolchain. A project's `checks` replace its toolchain's, and its `protect` adds to the toolchain's
+list.
 
 ## Code changes
 
@@ -421,18 +464,25 @@ Phase A, built:
 Still to do:
 
 - `packages/agents/src/toolchains/`:
-  - `python-pytest.ts`
-  - `custom.ts`, which builds a toolchain from the settings object
-  - the check against the plan's Technical Context, in `detect.ts`
-- `packages/sandbox/src/deps.ts`: the cache key adds the install command
-- `apps/server/src/projects.ts`: `toolchain` also accepts a custom object, checked with zod at
-  startup. Plus the `python` setting.
-- `apps/server/src/runner.ts`: `setup(project, feature)`
-- `apps/server/src/app.ts`:
-  - `POST /projects/:project/setup`
-  - `GET /projects/:project` reports the detected toolchain, or why none matched
-- `apps/web`: the **Set up the project** button.
-- `packages/sandbox/docker/`: unchanged. Project mode already uses public images.
+  - `described.ts`: the toolchain object, checked with zod, as a `ProjectToolchain`
+  - `try.ts`: the checks and the samples
+  - `find.ts`: the agent, its prompt and `propose_toolchain`
+  - `detect.ts`: look for vitest in `package.json`, so `detect` needs file contents
+- `packages/agents/src/project.ts`:
+  - take the acceptance results from the acceptance command, not by file name. Some reports don't
+    name files
+  - remove acceptance test lines from everything the builder gets, including the runner's output when
+    there's no report
+  - move the JavaScript-specific line of the test agent's prompt into the toolchain
+- `packages/core/src/junit.ts`: keep a load error's full text, for the test agent.
+- `packages/sandbox/src/deps.ts`: the install command in the cache key, and images by digest.
+- `apps/server`:
+  - the saved toolchains, and the steps of a search with its events
+  - `GET /projects/:project/toolchain`, and `POST` to `/find`, `/approve` and `/try` under it.
+    Approving names the proposal you saw, so a newer one can't be approved by accident
+  - searches use the same queue as runs, and don't hold it while they wait for you
+- `apps/web`: the toolchain on the project page, with **Find the toolchain**, the approval and the
+  results of the checks.
 
 ## Phases
 
@@ -442,13 +492,14 @@ Still to do:
    - `toolchain: "auto"`, which finds TypeScript only at this point
 
    [What phase A settled](#what-phase-a-settled) covers how it was checked.
-2. **B: Python, and custom toolchains.** `python-pytest` with uv, Poetry and requirements files,
-   plus the custom toolchain object.
-3. **C: setup for new projects.** Starters for both built-ins, the endpoint and the button.
-4. **D: dependencies from the plan.** The **New dependencies** list, installed before the agents
+2. **B1: toolchains as data, and the checks that prove them.** The object, **Try**, the samples, and
+   removing test lines from feedback. No model is involved, so all of it can be tested for free. At
+   this point you can use any language by writing the object yourself.
+3. **B2: Claude finds the toolchain.** The agent, the approval, the fixing rounds, the saved file and
+   the dashboard. From here you point specloop at a repo and define nothing.
+4. **C: new projects.** The starter files and the `specloop/setup` branch.
+5. **D: dependencies from the plan.** The **New dependencies** list, installed before the agents
    start.
-5. **Later:** `typescript-jest` (small: jest's JSON report has the same shape as vitest's), then Go,
-   then other built-ins as people need them. Each comes with eval cases.
 
 ### What phase A settled
 
@@ -464,14 +515,17 @@ Still to do:
 
 For phase B:
 
-- pytest's failure text quotes the test's source, so only the `message` attribute may reach the
-  builder. That attribute can also name the asserted call (`where 5 = clamp(5, 0, 3)`). Check on a
-  real report how much of the test it shows, and cut it if needed.
-- Jest's JUnit report leaves out files that fail to load. A Jest toolchain should read its JSON
-  report.
-- The dependency cache key must include the install command, because a custom toolchain can change it.
-- The test agent's project prompt says "with relative imports from the test file's folder", which is
-  JavaScript-specific and belongs in the toolchain's prompts.
+- **pytest quotes the test's source** in a failure's text, and its `message` attribute can name the
+  asserted call. [What the builder is told](#what-the-builder-is-told) covers both.
+- **pytest's default report doesn't name each test's file.** The older `xunit1` format does, which
+  is why the example sets it. Confirm this on a real report. Runs now pick out the acceptance tests
+  by file name, so a report without file names would look like no clause was tested.
+- **Without a report, the runner's output goes to the builder.** That's rare with vitest, but normal
+  for a compiler error, which quotes the hidden test.
+- **Jest's JUnit report leaves out files that fail to load**, so Jest projects use its JSON report.
+- **The dependency cache key** must include the install command.
+- **The test agent's project prompt** says "with relative imports from the test file's folder", which
+  is JavaScript-specific.
 
 ## Measuring it
 
@@ -479,27 +533,34 @@ Free first, then small, with your approval for any paid run:
 
 - **Free, phase A (done):** a recorded project run before and after the move, see
   [what phase A settled](#what-phase-a-settled).
-- **Free, phase B:** a Python seed repo with a scripted run through the whole loop, in the local
-  sandbox and in Docker: the red check, a regression, a passed run and a patch. `check-cases` runs
-  on the new Python cases: each reference solution passes, each reference test fails without code,
-  and each mutant is caught.
-- **New cases:** three of today's cases (`01-slugify`, `02-roman-numerals`, `06-csv`) ported to
-  Python, each starting from the `python-pytest` starter. Later, a Python version of phase 3's
-  five existing-repo cases.
-- **Small paid runs:** the three Python cases, one rep each.
-  - On the `api` backend: roughly $0.60, at the TypeScript eval's median of $0.19 per run. Python
-    may cost more.
-  - On the `claude-code` backend: on your subscription, no API credit.
+- **Free, phase B1:** six small seed repos: Python with uv, Python with pinned requirements, Go, Java
+  with Maven, PHP with Composer, and TypeScript with Jest. Each has a toolchain written by hand.
+  - CI's Docker job tries every one, which also gives the parser real reports from each runner.
+  - Each also gets broken versions that **Try** must reject: a command that hides failures, a wrong
+    report path, a test name that loses its clause ID, feedback that quotes the test.
+  - A scripted run goes through the whole loop on the Python seed: the red check, a regression, a
+    passed run and a patch.
+  - The phase A recording must stay the same for TypeScript.
+- **Free, phase B2:** the same seeds with a scripted agent: a good proposal, one that needs a fix, one
+  that changes the install (and must ask again), and one that gives up.
+- **Small paid runs, phase B2:** Claude finds the toolchain of one seed, to learn what a search costs.
+  There's no measurement to base an estimate on yet. Then the other five, if the cost is fine. What
+  counts is how many are found without help, in how many rounds, and for how many tokens. On the
+  `claude-code` backend this uses your subscription, not API credit.
+- **Small paid runs, features:** one feature each on the Python and Go seeds, to see whether the
+  agents do as well outside TypeScript. For scale, the TypeScript evals' median is $0.19 per run.
 
 ## Open questions
 
-1. **Which Python installers in phase B?** Recommended: uv, Poetry and pinned requirements
-   files. Pipenv and conda can be custom toolchains.
-2. **Where should Python acceptance tests go?** Recommended: `tests/acceptance/`, the same default
-   as TypeScript, so `acceptanceDir` means one thing everywhere.
-3. **Private package indexes.** Same as phase 3's open question for `.npmrc`. `pip.conf` and uv's
-   index credentials need a way into the install container only.
-4. **Should setup also write a constitution?** Spec Kit's `/speckit.constitution` already does
-   this, and you should write it yourself. Recommended: no.
-5. **Should the plan pick the toolchain for an existing repo?** Recommended: no. The repo's files
-   decide, and the plan only breaks a tie. A plan can be wrong about the repo. The repo can't be.
+1. **Approve every install, or only the first?** Recommended: every new image or install command, and
+   nothing else. A changed lockfile installs different packages with the same command, and doesn't
+   ask, as with npm today.
+2. **Should a run on a project without a toolchain start the search itself?** Recommended: no. It
+   costs model usage and then waits for your approval, so it's clearer as its own step.
+3. **Private package indexes.** Same as phase 3's open question for `.npmrc`. Credentials need a way
+   into the install container only, and with an install command a model wrote, that matters more.
+4. **Should the toolchain live in the project's repo?** Then everyone working on the project would
+   share it. But anyone who can push could change a command that runs with network access, without
+   your approval. Recommended: no, keep it on the server.
+5. **Should setup also write a constitution?** Spec Kit's `/speckit.constitution` already does this,
+   and you should write it yourself. Recommended: no.
