@@ -1,0 +1,30 @@
+{
+  "name": "node-test",
+  "image": "node:22-bookworm-slim",
+  "suite": {
+    "run": "mkdir -p .specloop && node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=junit --test-reporter-destination=.specloop/suite.xml 'test/*.test.js'",
+    "report": ".specloop/suite.xml"
+  },
+  "acceptance": {
+    "run": "mkdir -p .specloop && node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=junit --test-reporter-destination=.specloop/acceptance.xml {dir}/*.test.js",
+    "report": ".specloop/acceptance.xml"
+  },
+  "acceptanceDir": "acceptance",
+  "acceptanceFile": "{clause}.test.js",
+  "testFiles": [
+    "*.test.js"
+  ],
+  "loadError": "\\.test\\.js$",
+  "missingCode": "ERR_MODULE_NOT_FOUND|does not provide an export named",
+  "prompts": {
+    "language": "Use JavaScript with ES modules.",
+    "testFramework": "Use node:test and node:assert/strict.",
+    "testImports": "with relative imports from the test file's folder"
+  },
+  "samples": {
+    "passes": "import { test } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { add } from \"../../src/math.js\";\n\ntest(\"{clause}: adds\", () => assert.equal(add(1, 1), 2));\n",
+    "fails": "import { test } from \"node:test\";\nimport assert from \"node:assert/strict\";\n\ntest(\"{clause}: fails\", () => {\n  assert.equal(1, 2); // specloop-hidden\n});\n",
+    "missingCode": "import { test } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { x } from \"../../src/not-there.js\";\n\ntest(\"{clause}: x\", () => x());\n",
+    "broken": "import { test } from \"node:test\";\nimport assert from \"node:assert/strict\";\n\ntest(\"{clause}: x\", () => {\n"
+  }
+}

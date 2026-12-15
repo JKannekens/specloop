@@ -1,0 +1,7 @@
+{
+  "lock": "pip install --quiet --user uv==0.5.11 && python -m uv lock",
+  "suite": {
+    "passed": 1,
+    "failed": 1
+  }
+}

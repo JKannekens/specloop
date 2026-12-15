@@ -74,7 +74,7 @@ Rules:
 - Write one file per clause: ${toolchain.testFile("<CLAUSE-ID>")}, for example ${toolchain.testFile("US1-AS2")}. You can only write in ${layout.featureTestsDir}/.
 - ${p.testNames}
 - ${p.testFramework}
-- Import the code under test through the public interface defined in the plan and its contracts, and through the project's existing exports, with relative imports from the test file's folder. Do not invent other modules.
+- Import the code under test through the public interface defined in the plan and its contracts, and through the project's existing exports, ${layout.testImports}. Do not invent other modules.
 - Test observable behaviour from the Given/When/Then, not implementation details.
 - Each test must fail until the feature is implemented. No tests that pass trivially.
 - Cover the clause precisely: not weaker, not stricter than written.
@@ -282,6 +282,7 @@ export async function runBuilder(args: {
       ...(project
         ? projectFileTools(sandbox.workspace, {
             refusal: (p) => project.builderRefusal(p),
+            hidden: (p) => project.installed(p),
             canDelete: true,
             ...(args.touched ? { touched: args.touched } : {}),
             writeHint: "You can't change the protected files your rules list.",

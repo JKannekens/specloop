@@ -20,7 +20,8 @@ code an agent writes actually satisfies that spec, clause by clause.
 - [x] **Claude Code backend, phase 2**: the queue pauses until the plan's limit resets, and the evals can run on Claude Code (`--backend claude-code`; [first run](evals/RESULTS.md#claude-code-backend)) ([design](docs/design/claude-code-backend.md#phase-2))
 - [x] **Projects, phase 3a**: build on a project's existing code (`"code": "project"`). The builder starts from the repo at a commit, with the project's own dependencies; verify also runs the project's test suite to catch regressions, and a run produces a patch ([design](docs/design/existing-code.md), [setup](apps/server/README.md#building-on-existing-code))
 - [x] **Projects, phase 3b**: apply a passed run to a new branch of the project, with its acceptance tests, without touching your checkout ([design](docs/design/existing-code.md#applying-a-run-phase-3b))
-- [x] **Any language, phase A**: everything specific to TypeScript and vitest in project mode sits behind one interface, and a run picks its toolchain from the project's files. TypeScript is still the only one. Next, Claude works out the toolchain of any other project, and specloop proves it by running the project's tests ([design](docs/design/stacks.md))
+- [x] **Any language, phase A**: everything specific to TypeScript and vitest in project mode sits behind one interface, and a run picks its toolchain from the project's files ([design](docs/design/stacks.md))
+- [x] **Any language, phase B1**: describe the toolchain of any other project in its settings, and **Try** proves that it works: it installs, runs the project's tests and runs samples with known results, without a model ([guide](docs/toolchains.md)). Next, Claude writes the description for you ([design](docs/design/stacks.md#finding-a-toolchain))
 
 ## Try it
 
@@ -81,8 +82,9 @@ test source.
   pass another as `runFeature({ toolchain })`. Its dependencies must already be in the sandbox.
 - `ProjectToolchain`: the same for runs on a project's existing code: the image, how dependencies
   are installed, the test commands and their report, protected files and default checks.
-  `detectToolchain` picks the one that fits a project's files. `typescriptVitestProject` is
-  currently the only one.
+  `detectToolchain` picks the one that fits a project's files. `typescriptVitestProject` is the
+  built-in one, and `describedToolchain` makes one from [a description](docs/toolchains.md).
+- `tryToolchain`: checks a description on a project, without a model.
 - `ScriptedLLM`: a fake model that replays scripted turns, so the whole loop is tested with real
   vitest runs and no API key.
 
@@ -139,7 +141,7 @@ ignoring whitespace. Tests linked to changed clauses are stale.
 
 ```bash
 pnpm install
-pnpm test          # 250 tests across core, sandbox, agents, server and web
+pnpm test          # 292 tests across core, sandbox, agents, server and web
 pnpm typecheck
 pnpm --filter @specloop/core parse test/fixtures/url-shortener
 ```

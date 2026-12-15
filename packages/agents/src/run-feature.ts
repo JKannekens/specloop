@@ -2,6 +2,7 @@ import {
   linkTasks,
   validate,
   type ClauseKind,
+  type ClauseResult,
   type Issue,
   type ParsedSpec,
   type ParsedTasks,
@@ -159,7 +160,8 @@ export interface RunConfig {
  * expected in the red check; any other load error means the test file itself is broken.
  */
 export function brokenTests(red: VerificationSummary, missingSource: RegExp) {
-  return red.results.filter((r) => r.status === "error" && !r.failures.every((f) => missingSource.test(f)));
+  const onlyMissing = (r: ClauseResult) => (r.output !== undefined ? missingSource.test(r.output) : r.failures.every((f) => missingSource.test(f)));
+  return red.results.filter((r) => r.status === "error" && !onlyMissing(r));
 }
 
 async function seed(sb: Sandbox, toolchain: Toolchain) {
@@ -370,7 +372,7 @@ export async function runFeature(opts: RunOptions): Promise<RunResult> {
         return finish("tests-incomplete", 0);
       }
       emit({ type: "agent-start", agent: "test-agent", iteration: attempt + 1 });
-      const repair = broken.map((b) => `### ${toolchain.testFile(b.id)}\n${b.failures.join("\n")}`).join("\n\n");
+      const repair = broken.map((b) => `### ${toolchain.testFile(b.id)}\n${b.output ?? b.failures.join("\n")}`).join("\n\n");
       const fix = await runTestAgent({ loop, budget, sandbox: testSb, ctx, repair, events: events("test-agent"), ...signal });
       agentEnd("test-agent", attempt + 1, fix);
       if (aborted()) return finish("stopped", 0);

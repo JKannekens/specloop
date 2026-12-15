@@ -7,6 +7,7 @@ import {
   CLAUDE_DEFAULTS,
   projectToolchains,
   RUN_DEFAULTS,
+  ToolchainDescription,
   toolchains,
   typescriptVitest,
   type Backend,
@@ -91,6 +92,8 @@ export interface Project {
   root: string;
   /** The folder of feature folders, relative to root. */
   specsDir: string;
+  /** The project's own toolchain, when its `toolchain` setting describes one. `settings.toolchain` is its name. */
+  described?: ToolchainDescription;
   /** Every setting, with defaults filled in for the ones the project leaves out. */
   settings: RunSettings;
   sources: Record<keyof RunSettings, SettingSource>;
@@ -101,7 +104,8 @@ const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const satisfies rea
 
 const Settings = z
   .object({
-    toolchain: z.string().min(1),
+    // A name, or a description that's checked on its own, so its errors say which field is wrong.
+    toolchain: z.union([z.string().min(1), z.record(z.unknown())]),
     backend: z.enum(BACKENDS),
     model: z.string().min(1),
     effort: z.enum(EFFORTS),
@@ -197,19 +201,36 @@ function build(entry: z.infer<typeof Entry>, opts: LoadOptions): Project {
     throw new Error(`specsDir must stay inside root: ${entry.specsDir}`);
   }
   const fromEnv = opts.fromEnv ?? {};
-  const settings: RunSettings = { ...opts.defaults, ...fromEnv, ...entry.settings };
+  const { toolchain, ...own } = entry.settings;
+  const described = typeof toolchain === "object" ? describe(toolchain) : undefined;
+  const settings: RunSettings = { ...opts.defaults, ...fromEnv, ...own };
+  if (toolchain !== undefined) settings.toolchain = described?.name ?? (toolchain as string);
   const keys = Object.keys(opts.defaults) as (keyof RunSettings)[];
   const sources = Object.fromEntries(
     keys.map((k) => [k, entry.settings[k] !== undefined ? "project" : fromEnv[k] !== undefined ? "env" : "default"]),
   ) as Record<keyof RunSettings, SettingSource>;
   const onProject = settings.code === "project";
+  if (described && !onProject) throw new Error('a toolchain description needs code "project"');
+  if (described?.acceptanceDir && sources.acceptanceDir === "default") {
+    if (!SAFE_REL.test(described.acceptanceDir)) throw new Error("settings.toolchain.acceptanceDir: must be a relative path inside the project");
+    settings.acceptanceDir = described.acceptanceDir;
+    sources.acceptanceDir = "project";
+  }
   if (onProject && sources.toolchain === "default") settings.toolchain = AUTO_TOOLCHAIN;
   if (!onProject && settings.toolchain === AUTO_TOOLCHAIN) throw new Error(`toolchain "${AUTO_TOOLCHAIN}" needs code "project": there are no files to pick one from`);
   const known = onProject ? [AUTO_TOOLCHAIN, ...Object.keys(projectToolchains)] : Object.keys(toolchains);
-  if (!known.includes(settings.toolchain)) throw new Error(`unknown toolchain "${settings.toolchain}" (known: ${known.join(", ")})`);
+  if (!described && !known.includes(settings.toolchain)) throw new Error(`unknown toolchain "${settings.toolchain}" (known: ${known.join(", ")})`);
   if (onProject && !isGitRepository(root)) throw new Error(`code "project" needs root to be in a git repository with at least one commit: ${root}`);
   const features = new FeatureRepo(specs, { checkPlan: settings.code === "project" });
-  return { id: entry.id, name: entry.name ?? entry.id, root, specsDir: entry.specsDir, settings, sources, features };
+  return { id: entry.id, name: entry.name ?? entry.id, root, specsDir: entry.specsDir, ...(described ? { described } : {}), settings, sources, features };
+}
+
+/** Checks a toolchain the projects file describes. */
+function describe(raw: unknown): ToolchainDescription {
+  const r = ToolchainDescription.safeParse(raw);
+  if (!r.success) throw new Error(r.error.issues.map((i) => `${["settings.toolchain", ...i.path].join(".")}: ${i.message}`).join("\n    "));
+  if ([AUTO_TOOLCHAIN, ...Object.keys(projectToolchains)].includes(r.data.name)) throw new Error(`settings.toolchain.name: "${r.data.name}" is built in, so a description needs another name`);
+  return r.data;
 }
 
 /** Whether `dir` is in a git repository that has a commit. */

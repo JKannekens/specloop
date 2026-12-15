@@ -1,0 +1,7 @@
+{
+  "lock": "composer update --no-interaction --no-progress --no-install",
+  "suite": {
+    "passed": 1,
+    "failed": 0
+  }
+}

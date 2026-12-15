@@ -75,6 +75,30 @@ describe("loadProjects", () => {
     await expect(toolchain({ code: "project", toolchain: "cobol" })).rejects.toThrow(/unknown toolchain "cobol" \(known: auto, typescript-vitest\)/);
   });
 
+  it("takes a toolchain the project describes, and says which field is wrong", async () => {
+    execFileSync("git", ["init", "-q"], { cwd: join(dir, "shop") });
+    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "base"], { cwd: join(dir, "shop") });
+    const run = { run: "go test ./...", report: "out.xml" };
+    const toolchain = { name: "go", image: "golang:1.23", suite: run, acceptance: run, acceptanceFile: "{clause}/a_test.go", testFiles: ["*_test.go"], missingCode: "undefined: ", prompts: { language: "Go.", testFramework: "testing." } };
+    const load = async (settings: object) => {
+      await write([{ id: "shop", root: "shop", settings }]);
+      return loadProjects(opts)[0]!;
+    };
+    const p = await load({ code: "project", toolchain });
+    expect([p.settings.toolchain, p.sources.toolchain, p.settings.acceptanceDir, p.sources.acceptanceDir]).toEqual(["go", "project", "tests/acceptance", "default"]);
+    expect(p.described).toMatchObject({ image: "golang:1.23", format: "junit-xml", env: {}, checks: {} });
+    // The project's own setting wins over the toolchain's folder.
+    const inSrc = { ...toolchain, acceptanceDir: "src/acceptance" };
+    expect((await load({ code: "project", toolchain: inSrc })).settings.acceptanceDir).toBe("src/acceptance");
+    expect((await load({ code: "project", toolchain: inSrc, acceptanceDir: "spec" })).settings.acceptanceDir).toBe("spec");
+
+    await expect(load({ toolchain })).rejects.toThrow(/a toolchain description needs code "project"/);
+    const { missingCode: _, ...incomplete } = toolchain;
+    await expect(load({ code: "project", toolchain: { ...incomplete, testFiles: [] } })).rejects.toThrow(/settings\.toolchain\.testFiles: [^\n]+\n\s+settings\.toolchain\.missingCode: Required/);
+    await expect(load({ code: "project", toolchain: { ...toolchain, name: "typescript-vitest" } })).rejects.toThrow(/settings\.toolchain\.name: "typescript-vitest" is built in/);
+    await expect(load({ code: "project", toolchain: { ...toolchain, acceptanceDir: "a b'; rm" } })).rejects.toThrow(/settings\.toolchain\.acceptanceDir/);
+  });
+
   it("runs projects on the API unless they or SPECLOOP_BACKEND choose Claude Code", async () => {
     expect(PACKAGE_DEFAULTS.backend).toBe("api");
     await write([

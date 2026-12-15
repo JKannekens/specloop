@@ -531,7 +531,7 @@ A caller keeps a number within a range.
   async function setupShop() {
     const shop = join(dir, "shop");
     const files: Record<string, string> = {
-      "package.json": JSON.stringify({ name: "shop", private: true, type: "module" }),
+      "package.json": JSON.stringify({ name: "shop", private: true, type: "module", devDependencies: { vitest: "^3.0.0" } }),
       "package-lock.json": "{}",
       "src/math.ts": ADD,
       "src/math.test.ts": 'import { expect, it } from "vitest";\nimport { add } from "./math.js";\nit("adds", () => expect(add(2, 3)).toBe(5));\n',
@@ -619,6 +619,58 @@ A caller keeps a number within a range.
     // The uncommitted edit isn't in the run: the patch is against the commit.
     expect((await app.inject(`/runs/${again.json().id}/patch`)).body).not.toContain("edited");
   }, 120_000);
+
+  it("tries a toolchain the project describes, and builds with it", async () => {
+    // Node's own test runner: not built in, and it needs nothing installed.
+    const seed = join(repo, "packages/agents/test/fixtures/stacks/node-test");
+    const root = join(dir, "js");
+    await cp(join(seed, "project"), root, { recursive: true });
+    await mkdir(join(root, "specs/003-clamp"), { recursive: true });
+    await writeFile(join(root, "specs/003-clamp/spec.md"), SPEC);
+    await writeFile(join(root, "specs/003-clamp/plan.md"), "# Plan\n\n## Public interface\n\n`src/math.js` exports clamp.\n");
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" });
+    git("init", "-q", "-b", "main");
+    git("add", "-A");
+    git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "base");
+
+    const toolchain = JSON.parse(await readFile(join(seed, "toolchain.json"), "utf8")) as Record<string, unknown>;
+    const file = join(dir, "projects.json");
+    await writeFile(file, JSON.stringify({ projects: [{ id: "js", root, settings: { code: "project", toolchain } }, { id: "examples", root: examples, specsDir: "." }] }));
+    const projects = new ProjectRepo(loadProjects({ file, fallbackFeaturesDir: examples, baseDir: repo, defaults: PACKAGE_DEFAULTS }));
+    store = await RunStore.open(join(dir, "runs"));
+    const src = await readFile(join(root, "src/math.js"), "utf8");
+    const test = `import { test } from "node:test";\nimport assert from "node:assert/strict";\nimport { clamp } from "../../src/math.js";\ntest("US1-AS1: clamps", () => assert.equal(clamp(5, 0, 3), 3));\n`;
+    runs = new RunManager(store, projects, {
+      localDepsDir: join(repo, "packages/sandbox"),
+      sandbox: "local",
+      demoDelayMs: 0,
+      makeLLM: () =>
+        new ScriptedLLMClass()
+          .on(/^You are the test author/, [toolUse("write_file", { path: "acceptance/003-clamp/US1_AS1.test.js", content: test })], [toolUse("finish", { summary: "ok" })])
+          .on(/^You are the builder/, [toolUse("write_file", { path: "src/math.js", content: `${src}export const clamp = (v, min, max) => Math.min(max, Math.max(min, v));\n` })], [toolUse("finish", { summary: "ok" })]),
+    });
+    app = buildApp({ store, runs, projects, webOrigin: "http://localhost:5173", heartbeatMs: 50 });
+
+    expect((await app.inject("/projects/js")).json()).toMatchObject({ settings: { toolchain: "node-test", acceptanceDir: "acceptance" }, sources: { toolchain: "project", acceptanceDir: "project" } });
+    expect((await app.inject("/projects/js/toolchain")).json()).toMatchObject({ toolchain: "node-test", description: { image: "node:22-bookworm-slim" }, try: null });
+
+    const post = (id: string) => app.inject({ method: "POST", url: `/projects/${id}/toolchain/try` });
+    const [first, second] = await Promise.all([post("js"), post("js")]);
+    expect([first.statusCode, second.statusCode]).toEqual([202, 202]);
+    const start = await app.inject({ method: "POST", url: "/runs", payload: { project: "js", feature: "003-clamp", mode: "claude" } });
+    expect(start.json()).toMatchObject({ toolchain: "node-test" });
+    await runs.idle();
+
+    const tried = (await app.inject("/projects/js/toolchain")).json().try;
+    expect(tried).toMatchObject({ state: "passed", commit: git("rev-parse", "HEAD").trim(), sandbox: "local", suite: { passed: 1, failed: 0 }, samples: true });
+    expect(tried.checks).toHaveLength(8);
+    expect((await app.inject(`/runs/${start.json().id}`)).json()).toMatchObject({ state: "passed", result: { passed: 1, total: 1, regressions: 0, changed: 1 } });
+
+    // Built-in toolchains have nothing to try.
+    expect((await post("examples")).json()).toEqual({ error: expect.stringContaining("doesn't describe its own toolchain") });
+    expect((await app.inject("/projects/examples/toolchain")).json()).toEqual({ toolchain: "typescript-vitest", description: null, try: null });
+    expect([(await post("nope")).statusCode, (await app.inject("/projects/nope/toolchain")).statusCode]).toEqual([404, 404]);
+  });
 
   it("refuses a run when no toolchain fits the project's files at the commit", async () => {
     const { shop } = await setupShop();

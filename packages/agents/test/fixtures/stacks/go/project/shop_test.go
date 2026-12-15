@@ -1,0 +1,13 @@
+package shop
+
+import (
+	"testing"
+
+	"github.com/google/go-cmp/cmp"
+)
+
+func TestAdds(t *testing.T) {
+	if diff := cmp.Diff(5, Add(2, 3)); diff != "" {
+		t.Fatal(diff)
+	}
+}

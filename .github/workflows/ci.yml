@@ -31,7 +31,7 @@ jobs:
   docker:
     name: Docker sandbox
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v6
       - uses: pnpm/action-setup@v6
@@ -44,5 +44,9 @@ jobs:
         run: pnpm --filter @specloop/sandbox image
       - name: Run container tests
         run: pnpm --filter @specloop/sandbox exec vitest run test/docker.test.ts
+        env:
+          SPECLOOP_DOCKER: "1"
+      - name: Try the toolchains of projects in other languages
+        run: pnpm --filter @specloop/agents exec vitest run test/stacks.test.ts
         env:
           SPECLOOP_DOCKER: "1"

@@ -1,0 +1,7 @@
+{
+  "lock": "GOMODCACHE=/tmp/gomod GOCACHE=/tmp/gocache go mod tidy",
+  "suite": {
+    "passed": 1,
+    "failed": 0
+  }
+}

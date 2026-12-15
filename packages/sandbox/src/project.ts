@@ -99,6 +99,12 @@ export async function commitFiles(root: string, commit: string, exclude: readonl
   return files.filter((f) => !matchesAny(f, excluded)).sort();
 }
 
+/** One of those files' contents. */
+export function commitFile(root: string, commit: string, path: string): Promise<string> {
+  // "./": relative to the folder, like the paths commitFiles returns.
+  return gitOk(root, ["show", `${commit}:./${path}`]);
+}
+
 /** Every file and symlink under `dir`, relative to it, with forward slashes. */
 async function walk(dir: string): Promise<string[]> {
   const out: string[] = [];

@@ -1,0 +1,53 @@
+{
+  "name": "go",
+  "image": "golang:1.23-bookworm",
+  "install": {
+    "command": "export GOCACHE=\"$PWD/.gocache\" GOMODCACHE=\"$PWD/.gomod\" GOFLAGS=-modcacherw && go mod download && mkdir -p .gobin && GOBIN=\"$PWD/.gobin\" go install gotest.tools/gotestsum@v1.12.0 && { go test -run '^$' ./... || true; }",
+    "inputs": [
+      "go.mod",
+      "go.sum"
+    ],
+    "folders": [
+      ".gobin",
+      ".gomod",
+      ".gocache"
+    ]
+  },
+  "env": {
+    "GOCACHE": "/work/.specloop/gocache",
+    "GOMODCACHE": "/work/.gomod",
+    "GOTMPDIR": "/work/.specloop/gotmp",
+    "GOPROXY": "off",
+    "GOTOOLCHAIN": "local"
+  },
+  "suite": {
+    "run": "mkdir -p .specloop/gotmp && { [ -d .specloop/gocache ] || cp -R .gocache .specloop/gocache; } && .gobin/gotestsum --junitfile .specloop/suite.xml -- ./...",
+    "report": ".specloop/suite.xml"
+  },
+  "acceptance": {
+    "run": "mkdir -p .specloop/gotmp && { [ -d .specloop/gocache ] || cp -R .gocache .specloop/gocache; } && .gobin/gotestsum --junitfile .specloop/acceptance.xml -- ./{dir}/...",
+    "report": ".specloop/acceptance.xml"
+  },
+  "acceptanceFile": "{clause}/acceptance_test.go",
+  "testFiles": [
+    "*_test.go"
+  ],
+  "loadError": "^TestMain$",
+  "missingCode": "undefined: \\w+\\.\\w+|no required module provides package|is not in std",
+  "checks": {
+    "typecheck": "mkdir -p .specloop/gotmp && { [ -d .specloop/gocache ] || cp -R .gocache .specloop/gocache; } && go vet ./...",
+    "test": "mkdir -p .specloop/gotmp && { [ -d .specloop/gocache ] || cp -R .gocache .specloop/gocache; } && go test ./..."
+  },
+  "prompts": {
+    "language": "Use Go 1.23, its standard library and the modules in go.mod.",
+    "testFramework": "Use the testing package, in package acceptance.",
+    "testNames": "Start every test function's name with Test and its clause ID, written with underscores: TestUS1_AS2_redirects. Never mention another clause's ID in a test's name.",
+    "testImports": "by their import path (example.com/shop)"
+  },
+  "samples": {
+    "passes": "package acceptance\n\nimport (\n\t\"testing\"\n\n\t\"example.com/shop\"\n)\n\nfunc Test{clause}_adds(t *testing.T) {\n\tif shop.Add(1, 1) != 2 {\n\t\tt.Fatal(\"wrong sum\")\n\t}\n}\n",
+    "fails": "package acceptance\n\nimport \"testing\"\n\nfunc Test{clause}_fails(t *testing.T) {\n\tif got := 1; got != 2 {\n\t\tt.Fatalf(\"got %d, want 2\", got) // specloop-hidden\n\t}\n}\n",
+    "missingCode": "package acceptance\n\nimport (\n\t\"testing\"\n\n\t\"example.com/shop\"\n)\n\nfunc Test{clause}(t *testing.T) {\n\tshop.NotThere()\n}\n",
+    "broken": "package acceptance\n\nimport \"testing\"\n\nfunc Test{clause}(t *testing.T {\n}\n"
+  }
+}

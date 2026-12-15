@@ -1,0 +1,41 @@
+{
+  "name": "php-phpunit",
+  "image": "composer:2",
+  "install": {
+    "command": "composer install --no-interaction --no-progress",
+    "inputs": [
+      "composer.json",
+      "composer.lock"
+    ],
+    "folders": [
+      "vendor"
+    ]
+  },
+  "suite": {
+    "run": "mkdir -p .specloop && vendor/bin/phpunit --do-not-cache-result --log-junit .specloop/suite.xml",
+    "report": ".specloop/suite.xml"
+  },
+  "acceptance": {
+    "run": "mkdir -p .specloop && vendor/bin/phpunit --do-not-cache-result --log-junit .specloop/acceptance.xml {dir}",
+    "report": ".specloop/acceptance.xml"
+  },
+  "acceptanceFile": "{feature}_{clause}Test.php",
+  "testFiles": [
+    "tests/**/*Test.php"
+  ],
+  "missingCode": "Class \"[^\"]+\" not found|Call to undefined",
+  "checks": {
+    "test": "vendor/bin/phpunit --do-not-cache-result"
+  },
+  "prompts": {
+    "language": "Use PHP 8 with strict types and PSR-4 autoloading: Shop\\ is src/.",
+    "testFramework": "Use PHPUnit (PHPUnit\\Framework\\TestCase), in namespace Acceptance, with one class per file, named like the file.",
+    "testImports": "by their class name (use Shop\\Maths;)"
+  },
+  "samples": {
+    "passes": "<?php\n\ndeclare(strict_types=1);\n\nnamespace Acceptance;\n\nuse PHPUnit\\Framework\\TestCase;\nuse Shop\\Maths;\n\nfinal class {feature}_{clause}Test extends TestCase\n{\n    public function test_{clause}_sample(): void\n    {\n        self::assertSame(2, Maths::add(1, 1));\n    }\n}\n",
+    "fails": "<?php\n\ndeclare(strict_types=1);\n\nnamespace Acceptance;\n\nuse PHPUnit\\Framework\\TestCase;\n\nfinal class {feature}_{clause}Test extends TestCase\n{\n    public function test_{clause}_sample(): void\n    {\n        self::assertSame(2, 1); // specloop-hidden\n    }\n}\n",
+    "missingCode": "<?php\n\ndeclare(strict_types=1);\n\nnamespace Acceptance;\n\nuse PHPUnit\\Framework\\TestCase;\nuse Shop\\NotThere;\n\nfinal class {feature}_{clause}Test extends TestCase\n{\n    public function test_{clause}_sample(): void\n    {\n        self::assertSame(2, NotThere::x());\n    }\n}\n",
+    "broken": "<?php\n\ndeclare(strict_types=1);\n\nnamespace Acceptance;\n\nuse PHPUnit\\Framework\\TestCase;\n\nfinal class {feature}_{clause}Test extends TestCase\n{\n    public function test_{clause}_sample(): void\n    {\n        self::assertSame(2, 1\n    }\n}\n"
+  }
+}

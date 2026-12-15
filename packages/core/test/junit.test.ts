@@ -51,6 +51,14 @@ describe("fromJUnitXml", () => {
     expect(r.tests[3]!.messages).toEqual(["<boom>"]);
   });
 
+  it("takes the text when the message only says that the test failed", () => {
+    const go = '<testsuite name="shop/US1_AS1"><testcase name="TestUS1_AS1"><failure message="Failed" type="">    a_test.go:8: got 1, want 2</failure></testcase></testsuite>';
+    expect(fromJUnitXml(go).tests[0]!.messages).toEqual(["a_test.go:8: got 1, want 2"]);
+    const suites: string[] = [];
+    fromJUnitXml(go, { loadError: (c) => void suites.push(c.suite) });
+    expect(suites).toEqual(["shop/US1_AS1"]);
+  });
+
   it("reads messages with terminal colour codes in them, which XML doesn't allow", () => {
     const r = fromJUnitXml('<testsuite><testcase name="t"><failure message="&#27;[31mred&#x1b;[0m&#10;next"/></testcase><testcase name="u"><failure>\u001b[31mraw</failure></testcase></testsuite>');
     expect(r.tests.map((t) => t.messages[0])).toEqual(["[31mred[0m\nnext", "[31mraw"]);

@@ -104,6 +104,37 @@ export interface ProjectDetail {
   features: number;
 }
 
+/** The parts of a described toolchain the dashboard shows. */
+export interface ToolchainDescription {
+  name: string;
+  image: string;
+  install?: { command: string; inputs: string[]; folders: string[] };
+  suite: { run: string; report: string };
+  acceptance: { run: string; report: string };
+  testFiles: string[];
+}
+
+export interface ToolchainTry {
+  state: "queued" | "running" | "passed" | "failed";
+  toolchain: string;
+  commit: string;
+  sandbox: "docker" | "local";
+  createdAt: number;
+  endedAt?: number;
+  checks: { id: string; title: string; ok: boolean; detail: string }[];
+  suite?: { passed: number; failed: number; failing: string[] };
+  samples: boolean;
+  error?: string;
+}
+
+export interface ProjectToolchain {
+  toolchain: string;
+  /** Null when the project uses a built-in toolchain. */
+  description: ToolchainDescription | null;
+  /** The last try since the server started. */
+  try: ToolchainTry | null;
+}
+
 export interface FeatureSummary {
   id: string;
   title: string;
@@ -162,6 +193,9 @@ const json = async <T>(path: string, init?: RequestInit): Promise<T> => (await c
 export const api = {
   projects: () => json<ProjectSummary[]>("/projects"),
   project: (id: string) => json<ProjectDetail>(`/projects/${enc(id)}`),
+  toolchain: (id: string) => json<ProjectToolchain>(`/projects/${enc(id)}/toolchain`),
+  /** Check the project's described toolchain. No model calls. */
+  tryToolchain: (id: string) => json<ToolchainTry>(`/projects/${enc(id)}/toolchain/try`, { method: "POST" }),
   features: (project: string) => json<FeatureSummary[]>(`/projects/${enc(project)}/features`),
   feature: (project: string, id: string) => json<Feature>(`/projects/${enc(project)}/features/${enc(id)}`),
   runs: (project?: string) => json<RunMeta[]>(project ? `/runs?project=${enc(project)}` : "/runs"),

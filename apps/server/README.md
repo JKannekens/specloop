@@ -102,7 +102,7 @@ outside `root`, or a duplicate or unsafe id.
 
 | Setting         | Sets                         | Default                                   |
 | --------------- | ---------------------------- | ----------------------------------------- |
-| `toolchain`     | the project's language and test runner: `typescript-vitest` (the only one so far), or `auto` with `"code": "project"` | `auto` with `"code": "project"`, else `typescript-vitest` |
+| `toolchain`     | the project's language and test runner: `typescript-vitest`. With `"code": "project"` also `auto`, or [an object that describes another one](../../docs/toolchains.md) | `auto` with `"code": "project"`, else `typescript-vitest` |
 | `backend`       | which loop runs the agents: `api` or `claude-code` | `SPECLOOP_BACKEND`, else `api` |
 | `model`         | ClaudeLLM `model`            | `claude-opus-5-5`                         |
 | `effort`        | ClaudeLLM `effort`           | `high`                                    |
@@ -162,10 +162,15 @@ By default a run starts from an empty `src/`, which suits a new, self-contained 
    request from it.
 
 **The toolchain.** With `auto`, a run uses the toolchain that fits the project's files at its commit,
-and records it as `toolchain`. `typescript-vitest` fits a project with a `package.json` at its root.
-If none fits, `POST /runs` answers `400` with the reason and no run is created. Set `toolchain` by
-name to skip the check. Next, Claude works out the toolchain for projects in any other language
-([design](../../docs/design/stacks.md)).
+and records it as `toolchain`. `typescript-vitest` fits a project that lists `vitest` in its
+`package.json`, at the root or in the package its acceptance tests are in. If none fits, `POST /runs`
+answers `400` with the reason and no run is created. Set `toolchain` by name to skip the check.
+
+For any other language or test runner, [describe the toolchain](../../docs/toolchains.md) in `toolchain`.
+**Try** on the project page (or `POST /projects/:project/toolchain/try`) checks the description on the
+project without a model. The description decides the image, the install, the test files and the test
+commands, so what this section says about Node and vitest doesn't apply. Next, Claude writes the
+description for you ([design](../../docs/design/stacks.md)).
 
 Project mode needs `root` to be in a git repository with a commit. For `typescript-vitest`, Docker
 uses `node:<major>-bookworm-slim`; the local sandbox installs and runs on the host. Everything an
@@ -196,6 +201,8 @@ The eval cases work as a project too:
 | ------ | ---------------------------------- | --------------------------------------------------------------- |
 | GET    | `/projects`                        | Projects with their toolchain, feature count and latest run      |
 | GET    | `/projects/:project`               | Settings (defaults filled in), where each came from (`sources`: `project`, `env` or `default`) and the constitution's path, if any |
+| GET    | `/projects/:project/toolchain`     | The toolchain's name, its description if the project has its own, and the last try since the server started |
+| POST   | `/projects/:project/toolchain/try` | Check that description: install, run the project's tests and the samples → `202`. Waits for the current run, goes before queued ones. `400` for a built-in toolchain |
 | GET    | `/projects/:project/features`      | Feature folders with counts and a `blocked` flag                 |
 | GET    | `/projects/:project/features/:id`  | Parsed spec, plan, tasks and validation issues                   |
 | POST   | `/runs`                            | `{ "project": "examples", "feature": "002-slugify", "mode": "demo" }` → `202` and the run |

@@ -84,15 +84,29 @@ const MAX_SEARCH_FILE_BYTES = 1024 * 1024;
  * File tools for a run on a project's existing code: the agent can read the whole workspace, and
  * write (and, for the builder, delete) wherever `refusal` allows. `list_files` takes a folder,
  * `read_file` takes line ranges for long files, and `search` finds text across files, because a
- * real repository is too big to read whole. Paths written or deleted go into `touched`.
+ * real repository is too big to read whole. Paths written or deleted go into `touched`. `hidden`
+ * files (installed dependencies) are only listed and searched when the agent names their folder.
  */
 export function projectFileTools(
   ws: Workspace,
-  scope: { refusal: (path: string) => string | undefined; canDelete: boolean; touched?: Set<string>; writeHint: string },
+  scope: {
+    refusal: (path: string) => string | undefined;
+    hidden?: (path: string) => boolean;
+    canDelete: boolean;
+    touched?: Set<string>;
+    writeHint: string;
+  },
 ): Tool[] {
   const refuse = (path: string) => {
     const why = scope.refusal(path);
     if (why) throw new ToolRefused(why);
+  };
+  const listIn = async (dir: string) => {
+    const files = await ws.list(dir).catch((e: unknown) => {
+      if (e instanceof PathEscapeError) refuseEscapes(e);
+      throw e;
+    });
+    return scope.hidden && !scope.hidden(dir) ? files.filter((f) => !scope.hidden!(f)) : files;
   };
   const tools: Tool[] = [
     {
@@ -146,10 +160,7 @@ export function projectFileTools(
       input_schema: { type: "object", properties: { dir: { type: "string", description: "A folder, e.g. src/api. Default: the whole project." } } },
       async run(input) {
         const dir = typeof input.dir === "string" && input.dir.trim() && input.dir.trim() !== "." ? input.dir.trim().replace(/\/+$/, "") : ".";
-        const files = await ws.list(dir).catch((e: unknown) => {
-          if (e instanceof PathEscapeError) refuseEscapes(e);
-          throw e;
-        });
+        const files = await listIn(dir);
         if (!files.length) return "(no files)";
         if (files.length <= MAX_LISTED) return files.join("\n");
         return `${files.slice(0, MAX_LISTED).join("\n")}\n… ${files.length - MAX_LISTED} more. List a folder to see them.`;
@@ -177,10 +188,7 @@ export function projectFileTools(
           throw new ToolError(`Invalid regular expression: ${(e as Error).message}`);
         }
         const dir = typeof input.dir === "string" && input.dir.trim() ? input.dir.trim().replace(/\/+$/, "") : ".";
-        const files = await ws.list(dir).catch((e: unknown) => {
-          if (e instanceof PathEscapeError) refuseEscapes(e);
-          throw e;
-        });
+        const files = await listIn(dir);
         const out: string[] = [];
         for (const f of files) {
           const content = await ws.read(f).catch(() => "");
